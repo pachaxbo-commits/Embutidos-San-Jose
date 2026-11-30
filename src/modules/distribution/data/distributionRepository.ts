@@ -6,6 +6,7 @@ import type { PendingOperation } from './operationQueue'
 import { submitOperation } from './operationQueue'
 import { createLiveEvidenceCache } from './liveEvidenceCache'
 import { normalizeCI } from '../domain/customerIdentity'
+import { boliviaDayKey } from '../domain/closureQueue'
 import type { ProvisionalCollectionSnapshot } from '../domain/provisionalCollection'
 import {
   collection,
@@ -1596,6 +1597,8 @@ export interface RegisterSaleInput {
   sellerUid: string
   sellerName: string
   dispatchId?: string
+  effectiveDayKey?: string
+  lateEntryReason?: string
   customerId?: string
   customerName?: string
   customerCode?: string
@@ -1616,7 +1619,18 @@ export interface RegisterSaleInput {
  */
 export async function registerSale(input: RegisterSaleInput): Promise<DistSale> {
   const context = await getContext()
-  const provisional = { ...input, ...baseDocFields(context, new Date().toISOString()), id: input.operationId, pendingConfirmation: true } as DistSale
+  const registeredAt = new Date().toISOString()
+  const effectiveDayKey = input.effectiveDayKey || boliviaDayKey(registeredAt)
+  const provisional = {
+    ...input,
+    ...baseDocFields(context, registeredAt),
+    dayKey: effectiveDayKey,
+    effectiveDayKey,
+    registeredAt,
+    registeredBy: context.uid,
+    id: input.operationId,
+    pendingConfirmation: true,
+  } as DistSale
   return submitOperation<DistSale>('sale', input, input.operationId, provisional)
 }
 

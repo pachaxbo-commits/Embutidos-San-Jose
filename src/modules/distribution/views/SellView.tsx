@@ -40,6 +40,7 @@ import { KpiCard, PrimaryButton, SecondaryButton, formatBs, formatQty } from './
 import type { DistributionViewProps } from './DistributionApp'
 import type { DistProduct, DistSale, DistSaleLine, PaymentKind, UnitType } from '../types'
 import { getProductPresentation } from '../domain/productPresentation'
+import { boliviaDayKey } from '../domain/closureQueue'
 import {
   checkSaleCorrectionAvailability,
   getSaleAuditSummary,
@@ -131,6 +132,8 @@ export function SellView({ session, data }: DistributionViewProps) {
     () => data.openDispatches.find((dispatch) => !session.routeId || dispatch.routeId === session.routeId) ?? null,
     [data.openDispatches, session.routeId],
   )
+  const todayDayKey = boliviaDayKey(new Date().toISOString())
+  const hasPreviousOpenDispatch = Boolean(isDistributor && openDispatch?.status === 'open' && openDispatch.dayKey && openDispatch.dayKey < todayDayKey)
 
   const routeId = isDistributor ? (session.routeId ?? '') : 'administracion'
   const routeName = isDistributor ? (data.routes.find((route) => route.id === routeId)?.name ?? 'Ruta asignada') : 'Administración'
@@ -161,6 +164,8 @@ export function SellView({ session, data }: DistributionViewProps) {
   const [isQuickCustomerOpen, setIsQuickCustomerOpen] = useState(false)
   const [cashReceived, setCashReceived] = useState('')
   const [note, setNote] = useState('')
+  const [effectiveSaleDay, setEffectiveSaleDay] = useState<'dispatch' | 'today'>('today')
+  const [lateEntryReason, setLateEntryReason] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [lastSale, setLastSale] = useState<DistSale | null>(null)
@@ -424,6 +429,10 @@ export function SellView({ session, data }: DistributionViewProps) {
       setError('Tu ruta no tiene un despacho abierto. Pide a almacen que registre tu carga.')
       return
     }
+    if (isDistributor && saleMode === 'sale' && hasPreviousOpenDispatch && effectiveSaleDay === 'dispatch' && lateEntryReason.trim().length < 3) {
+      setError('Indica por qué esta venta del despacho se está registrando posteriormente.')
+      return
+    }
 
     const cashInput = round2(Number(mixedCash) || 0)
     const qrInput = round2(Number(mixedQr) || 0)
@@ -479,6 +488,10 @@ export function SellView({ session, data }: DistributionViewProps) {
         // Una venta de Administración sale del almacén central y no pertenece
         // al despacho abierto que pueda estar visible en paralelo.
         dispatchId: isDistributor ? openDispatch?.id : undefined,
+        ...(isDistributor && saleMode === 'sale' && hasPreviousOpenDispatch ? {
+          effectiveDayKey: effectiveSaleDay === 'dispatch' ? openDispatch!.dayKey : todayDayKey,
+          ...(effectiveSaleDay === 'dispatch' ? { lateEntryReason: lateEntryReason.trim() } : {}),
+        } : {}),
         customerId: customerId || undefined,
         customerName: selectedCustomer?.name,
         customerCode: selectedCustomer?.customerCode || selectedCustomer?.identityNumber,
@@ -1088,6 +1101,24 @@ export function SellView({ session, data }: DistributionViewProps) {
       >
         <div className="grid gap-3">
           <SaleStepIndicator currentStep={3} />
+          {hasPreviousOpenDispatch && saleMode === 'sale' && (
+            <section className="grid gap-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3" aria-label="Fecha efectiva de venta">
+              <div>
+                <p className="text-sm font-black text-amber-950">Ruta pendiente · {openDispatch!.routeName} · despacho {openDispatch!.dayKey}</p>
+                <p className="mt-1 text-xs font-semibold text-amber-900">Elige cuándo se realizó esta venta. Se asignará al despacho indicado.</p>
+              </div>
+              <label className="flex cursor-pointer items-start gap-2 rounded-xl bg-white p-2.5 text-xs font-bold text-slate-800">
+                <input type="radio" name="effective-sale-day" checked={effectiveSaleDay === 'dispatch'} onChange={() => setEffectiveSaleDay('dispatch')} className="mt-0.5" />
+                Venta realizada el {openDispatch!.dayKey} y registrada posteriormente
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 rounded-xl bg-white p-2.5 text-xs font-bold text-slate-800">
+                <input type="radio" name="effective-sale-day" checked={effectiveSaleDay === 'today'} onChange={() => setEffectiveSaleDay('today')} className="mt-0.5" />
+                Venta realizada hoy · {todayDayKey}
+              </label>
+              <p className="text-[11px] font-bold text-amber-950">Fecha efectiva: {effectiveSaleDay === 'dispatch' ? openDispatch!.dayKey : todayDayKey} · Despacho: {openDispatch!.id}</p>
+              {effectiveSaleDay === 'dispatch' && <Field label="Motivo del registro posterior" required><TextArea value={lateEntryReason} onChange={event => setLateEntryReason(event.target.value)} maxLength={300} rows={2} placeholder="Ej.: venta realizada ayer y registrada al regresar a zona con señal" /></Field>}
+            </section>
+          )}
           <div className="grid grid-cols-2 gap-2 rounded-2xl border-2 border-slate-200 bg-slate-50 p-2">
             <button type="button" onClick={() => setSaleMode('sale')} className={`min-h-11 rounded-xl px-2 text-xs font-black ${saleMode === 'sale' ? 'bg-white text-[var(--primary)] shadow' : 'text-slate-600'}`}>Venta normal</button>
             <button type="button" onClick={() => setSaleMode('courtesy')} className={`min-h-11 rounded-xl px-2 text-xs font-black ${saleMode === 'courtesy' ? 'bg-fuchsia-100 text-fuchsia-900 shadow' : 'text-slate-600'}`}>Entrega de cortesía</button>

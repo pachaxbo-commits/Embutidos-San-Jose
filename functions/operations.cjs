@@ -1697,6 +1697,20 @@ async function sale(o, p) {
     );
     const c = await o.read("distClosures", `closure_${d.id}`);
     check(!c?.warehouseClosedBy, "Ya se recibió el retorno de la ruta.");
+    if (p.effectiveDayKey !== undefined) {
+      check(validDate(p.effectiveDayKey), "La fecha efectiva de la venta no es válida.");
+      check(p.effectiveDayKey === o.today || (d.dayKey < o.today && p.effectiveDayKey === d.dayKey),
+        "Solo puedes asignar la venta a hoy o a la jornada de tu despacho abierto.");
+      check(d.dayKey <= o.today, "No puedes registrar ventas en un despacho futuro.");
+      if (p.effectiveDayKey === d.dayKey && d.dayKey < o.today) {
+        check(typeof p.lateEntryReason === "string" && p.lateEntryReason.trim().length >= 3 && p.lateEntryReason.trim().length <= 300,
+          "Indica el motivo del registro posterior.");
+      } else {
+        check(p.lateEntryReason === undefined || p.lateEntryReason === "", "El motivo de registro posterior solo aplica a ventas del despacho anterior.");
+      }
+    } else {
+      check(p.lateEntryReason === undefined, "No se permite indicar un motivo retroactivo sin una fecha efectiva autorizada.");
+    }
   }
   if (p.customerId) {
     const c = await o.read("distCustomers", p.customerId);
@@ -1803,9 +1817,15 @@ async function sale(o, p) {
     "Los pagos no coinciden con el total.",
   );
   check(!p.creditAmount || p.customerId, "El crédito necesita un cliente.");
+  const effectiveDayKey = o.member.role === "distributor" ? (p.effectiveDayKey || o.today) : o.today;
   const s = {
     id: o.id,
     ...o.base(),
+    dayKey: effectiveDayKey,
+    effectiveDayKey,
+    registeredAt: o.now,
+    registeredBy: o.actor,
+    ...(p.effectiveDayKey === effectiveDayKey && effectiveDayKey !== o.today && p.lateEntryReason ? { lateEntryReason: p.lateEntryReason.trim() } : {}),
     saleKind: isCourtesy ? "courtesy" : "sale",
     ...(isCourtesy ? {
       courtesyReason: p.courtesyReason.trim(),
@@ -1840,6 +1860,8 @@ async function sale(o, p) {
     o.put("distReceivables", o.id, {
       id: o.id,
       ...o.base(),
+      dayKey: effectiveDayKey,
+      sourceDayKey: effectiveDayKey,
       saleId: o.id,
       saleLines: lines,
       customerId: p.customerId,
@@ -1904,7 +1926,7 @@ async function collection(o, p) {
   check(collectionRouteId, "El cobrador no tiene una ruta asignada.");
   const activeDispatches = o.member.role === 'distributor'
     ? (await o.query('distDispatches', 'routeId', collectionRouteId)).filter(d =>
-      d.distributorUid === o.actor && d.dayKey === o.today && d.status === 'open')
+      d.distributorUid === o.actor && d.status === 'open' && !d.warehouseClosedBy)
     : [];
   check(activeDispatches.length <= 1, 'Hay más de un despacho activo para esta jornada. Revisa cuál corresponde antes de registrar el cobro.');
 

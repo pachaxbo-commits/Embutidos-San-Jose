@@ -373,6 +373,11 @@ export interface DistSale extends DistBaseDoc {
   sellerUid: string
   sellerName: string
   dispatchId?: string
+  /** Fecha efectiva autorizada; createdAt y registeredAt conservan la hora real del registro. */
+  effectiveDayKey?: string
+  registeredAt?: string
+  registeredBy?: string
+  lateEntryReason?: string
   customerId?: string
   customerName?: string
   lines: DistSaleLine[]
@@ -482,6 +487,7 @@ export interface DistReceivable extends DistBaseDoc {
   saleId?: string
   sourceType?: 'sale' | 'opening_balance'
   sourceDate?: string
+  sourceDayKey?: string
   adjustedSaleLines?: DistReceivableLineAdjustment[]
   voided?: boolean
   voidedAt?: string

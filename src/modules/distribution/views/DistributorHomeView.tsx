@@ -1,10 +1,13 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ClipboardList, HandCoins, ShoppingCart, Wallet } from 'lucide-react'
 import { Screen } from '../../../components/ui/Screen'
 import { computeMoneySummary, computeSoldKilograms, computeSoldPackages, round2 } from '../domain/engine'
 import { KpiCard, SectionCard, formatBs, formatQty } from './shared'
 import type { ModuleId } from '../../../config/appConfig'
 import type { DistributionViewProps } from './DistributionApp'
+import { subscribeDispatchSettlementSales } from '../data/distributionRepository'
+import type { DistSale } from '../types'
+import { boliviaDayKey } from '../domain/closureQueue'
 
 /**
  * Inicio del distribuidor: solo su operacion del dia, con accesos grandes.
@@ -26,6 +29,21 @@ export function DistributorHomeView({
   const soldPackages = useMemo(() => computeSoldPackages(data.sales), [data.sales])
 
   const openDispatch = data.openDispatches[0] ?? null
+  const previousDispatch = Boolean(openDispatch?.status === 'open' && openDispatch.dayKey && openDispatch.dayKey < boliviaDayKey(new Date().toISOString()))
+  const [dispatchSales, setDispatchSales] = useState<DistSale[]>([])
+  useEffect(() => {
+    if (!previousDispatch || !openDispatch) { setDispatchSales([]); return }
+    return subscribeDispatchSettlementSales(openDispatch.routeId, openDispatch.id, rows => setDispatchSales(rows), () => {}, session.uid)
+  }, [previousDispatch, openDispatch?.id, openDispatch?.routeId, session.uid])
+  const previousDispatchSales = useMemo(() => dispatchSales.filter(sale => sale.dispatchId === openDispatch?.id && !sale.voidedAt && !sale.pendingConfirmation && sale.saleKind !== 'courtesy'), [dispatchSales, openDispatch?.id])
+  const dispatchSalesSummary = useMemo(() => previousDispatchSales.reduce((sum, sale) => {
+    const effective = sale.effectiveSnapshot || sale
+    sum.total += Number(effective.total) || 0
+    sum.cash += Number(effective.cashAmount) || 0
+    sum.qr += Number(effective.qrAmount) || 0
+    sum.credit += Number(effective.creditAmount) || 0
+    return sum
+  }, { total: 0, cash: 0, qr: 0, credit: 0 }), [previousDispatchSales])
 
   const globalOutstanding = round2(
     data.receivables.reduce((sum, receivable) => sum + (Number(receivable.balance) || 0), 0),
@@ -52,6 +70,12 @@ export function DistributorHomeView({
       subtitle={openDispatch ? `Ruta ${openDispatch.routeName} · en ruta` : 'Sin despacho abierto'}
     >
       <div className="grid w-full min-w-0 gap-3">
+        {previousDispatch && openDispatch && <section className="grid gap-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3" aria-label="Ruta pendiente de cierre">
+          <div><p className="text-sm font-black text-amber-950">Tienes una ruta pendiente de cierre del {openDispatch.dayKey.split('-').reverse().join('/')}</p><p className="mt-1 text-xs font-semibold text-amber-900">{openDispatch.routeName} · ventas asociadas al despacho: {formatBs(dispatchSalesSummary.total)}</p></div>
+          <div className="grid grid-cols-2 gap-2"><KpiCard label="Efectivo de ventas acumulado" value={formatBs(dispatchSalesSummary.cash)} tone="positive"/><KpiCard label="Créditos de la ruta" value={formatBs(dispatchSalesSummary.credit)} tone="warning"/><KpiCard label="Ventas QR acumuladas" value={formatBs(dispatchSalesSummary.qr)}/><KpiCard label="Ventas registradas" value={String(previousDispatchSales.length)}/></div>
+          <p className="text-[11px] font-semibold text-amber-950">El cierre pendiente muestra el efectivo esperado conciliado con cobros y egresos.</p>
+          <button type="button" onClick={() => onNavigate('dist.closure')} className="min-h-10 rounded-xl bg-amber-900 px-3 text-xs font-black text-white hover:bg-amber-950">Consultar caja y cierre pendiente</button>
+        </section>}
         <div className="grid grid-cols-2 gap-2">
           <KpiCard label="Venta de hoy" value={formatBs(money.salesTotal)} tone="primary" />
           <KpiCard label="Efectivo esperado" value={formatBs(money.expectedCash)} tone="positive" />

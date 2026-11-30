@@ -86,7 +86,18 @@ try {
  ok((await read('distBalances',`central__${pid}`)).quantity===15,'lotes vencidos no se transfieren ni alteran el saldo')
  const transfer=await command(admin,'transfer',{from:'central',to:wh,line:{productId:pid,quantity:4},note:'QA'})
  ok(transfer.result.allocations[0].lotCode==='PRIMERO','FEFO prioriza el vencimiento más próximo')
- const dispatch=await command(warehouse,'dispatch',{warehouseId:wh,routeId:route,routeName:'QA ruta',distributorUid:seller,distributorName:'QA vendedor',lines:[{productId:pid,quantity:3}]})
+ const dispatch=await command(warehouse,'dispatch',{warehouseId:wh,routeId:route,routeName:'QA ruta',distributorUid:seller,distributorName:'QA vendedor',lines:[{productId:pid,quantity:3.5}]})
+ // Simula cambio de día con la ruta aún abierta, enteramente dentro del emulador.
+ await root.collection('distDispatches').doc(dispatch.id).update({dayKey:date(-1)})
+ const pendingDaySale=await command(seller,'sale',{sourceLocation:'route',routeId:route,routeName:'QA ruta',dispatchId:dispatch.id,effectiveDayKey:date(-1),lateEntryReason:'Venta del día anterior registrada al recuperar conexión',lines:[{productId:pid,quantity:0.25,actualUnitPrice:10}],cashAmount:2.5,qrAmount:0,creditAmount:0,paymentKind:'cash'})
+ const pendingDayDoc=await read('distSales',pendingDaySale.id)
+ ok(pendingDayDoc.dayKey===date(-1)&&pendingDayDoc.effectiveDayKey===date(-1)&&pendingDayDoc.createdAt.slice(0,10)===date(0)&&pendingDayDoc.registeredAt===pendingDayDoc.createdAt&&pendingDayDoc.registeredBy===seller&&pendingDayDoc.dispatchId===dispatch.id&&pendingDayDoc.lateEntryReason.includes('día anterior'),'venta pendiente guarda fecha efectiva, registro real, autor, despacho y motivo por separado')
+ await command(seller,'sale',{sourceLocation:'route',routeId:route,routeName:'QA ruta',dispatchId:dispatch.id,effectiveDayKey:date(-2),lateEntryReason:'Fecha arbitraria',lines:[{productId:pid,quantity:0.25,actualUnitPrice:10}],cashAmount:2.5,qrAmount:0,creditAmount:0,paymentKind:'cash'},'rejected');checks++
+ await command(seller,'sale',{sourceLocation:'route',routeId:route,routeName:'QA ruta',dispatchId:dispatch.id,effectiveDayKey:date(-1),lines:[{productId:pid,quantity:0.25,actualUnitPrice:10}],cashAmount:2.5,qrAmount:0,creditAmount:0,paymentKind:'cash'},'rejected');checks++
+ const mondayOnSundayDispatch=await command(seller,'sale',{sourceLocation:'route',routeId:route,routeName:'QA ruta',dispatchId:dispatch.id,effectiveDayKey:date(0),lines:[{productId:pid,quantity:0.25,actualUnitPrice:10}],cashAmount:0,qrAmount:2.5,creditAmount:0,paymentKind:'qr'})
+ ok(mondayOnSundayDispatch.result.dayKey===date(0)&&mondayOnSundayDispatch.result.dispatchId===dispatch.id&&mondayOnSundayDispatch.result.qrAmount===2.5,'venta realmente realizada hoy conserva fecha de hoy, pago QR y vínculo al despacho anterior')
+ const closedDispatchSales=await root.collection('distSales').where('dispatchId','==',dispatch.id).get()
+ ok(closedDispatchSales.docs.some(row=>row.id===pendingDaySale.id)&&closedDispatchSales.docs.some(row=>row.id===mondayOnSundayDispatch.id),'ventas de ambas fechas quedan disponibles para el cierre acumulado por despacho')
  const adminPhysicalSale=await command(admin,'sale',{sourceLocation:'centralWarehouse',routeId:'administracion',routeName:'Administración',lines:[{productId:pid,quantity:1,physicalQuantity:1.125,actualUnitPrice:10}],cashAmount:10,qrAmount:0,creditAmount:0,paymentKind:'cash'})
  const physicalSaleLine=adminPhysicalSale.result.lines[0],physicalSaleMovement=(await root.collection('distStockMovements').where('refId','==',adminPhysicalSale.id).get()).docs.map(row=>row.data()).find(row=>row.type==='sale')
  ok(physicalSaleLine.quantity===1&&physicalSaleLine.physicalQuantity===1.125&&physicalSaleLine.excessWeightQuantity===0.125&&physicalSaleLine.subtotal===10,'venta de Administración cobra 1 kg y registra 1.125 kg entregados físicamente')
@@ -97,14 +108,17 @@ try {
  const base={sourceLocation:'route',routeId:route,routeName:'QA ruta',dispatchId:dispatch.id,customerId:cust,lines:[{productId:pid,quantity:2,actualUnitPrice:10}],cashAmount:0,qrAmount:0,creditAmount:20,paymentKind:'credit'}
  await command(seller,'sale',{...base,lines:[{productId:pid,quantity:1,physicalQuantity:1.1,actualUnitPrice:10}],creditAmount:10},'rejected');checks++
  await command(seller,'sale',{...base,lines:[{productId:pid,quantity:2,actualUnitPrice:9}],creditAmount:18},'rejected');checks++
- const promotional=await command(seller,'sale',{...base,lines:[{productId:pid,quantity:0.5,actualUnitPrice:9,isPromotional:true}],creditAmount:4.5})
+ const promotional=await command(seller,'sale',{...base,effectiveDayKey:date(-1),lateEntryReason:'Venta QA realizada el día anterior',lines:[{productId:pid,quantity:0.5,actualUnitPrice:9,isPromotional:true}],creditAmount:4.5})
  ok(promotional.result.lines[0].isPromotional===true&&promotional.result.lines[0].referenceUnitPrice===10,'venta promocional conserva precio oficial y precio aplicado')
+ const previousCredit=await read('distReceivables',promotional.id)
+ ok(previousCredit.dayKey===date(-1)&&previousCredit.sourceDayKey===date(-1),'crédito conserva la fecha efectiva de la venta pendiente')
  await command(seller,'sale',{...base,customerId:old,creditAmount:0,cashAmount:20,paymentKind:'cash'},'rejected');checks++
  const sold=await command(seller,'sale',base)
  ok(sold.result.lines[0].costTotal===10,'venta conserva el costo histórico')
  await processCommand(db,root.collection('distOperations').doc(sold.id))
  ok((await read('distBalances',`route__${route}__${pid}`)).quantity===0.5,'reintento no duplica la venta')
- await command(seller,'collection',{receivable:{id:sold.id},amount:5,method:'cash'})
+ const laterPayment=await command(seller,'collection',{receivable:{id:sold.id},amount:5,method:'cash'})
+ ok(laterPayment.result.dayKey===date(0)&&laterPayment.result.dispatchId===dispatch.id&&laterPayment.result.allocations.some(row=>row.saleId===sold.id),'un cobro posterior conserva su fecha real y se asigna al despacho abierto correspondiente')
  await command(admin,'claim',{kind:'exchange',saleId:sold.id,productId:pid,quantity:1,replacementProductId:pid2,replacementQuantity:1,warehouseId:'central',reason:'Mal envasado',method:'cash'})
  let debt=await read('distReceivables',sold.id)
  const customerDebtsAfterExchange=await root.collection('distReceivables').where('customerId','==',cust).get()
@@ -118,9 +132,11 @@ try {
  ok(transferExpense.result.paymentMethod==='transfer'&&oldCashExpense.result.paymentMethod==='cash'&&oldCashExpense.result.cashPaidAmount===2,'nuevos egresos conservan método y los antiguos se interpretan como efectivo')
  const closeInput={closure:{dispatchId:dispatch.id,products:[{productId:pid,actualReturn:0}],physicalCashDeclared:3},mode:'warehouse'}
  await command(warehouse,'closure',closeInput)
- ok((await read('distBalances',`warehouse__${wh}__${pid}`)).quantity===1,'conciliación registra el faltante sin devolver stock inexistente')
+ ok((await read('distBalances',`warehouse__${wh}__${pid}`)).quantity===0.5,'conciliación registra el faltante sin devolver stock inexistente')
  const closed=await command(seller,'closure',{...closeInput,mode:'money'})
- ok(closed.result.expectedCash===3&&closed.result.cashDifference===0,'cierre resta efectivo histórico, pero no pago QR/transferencia')
+ assert.equal(closed.result.expectedCash,5.5,`cierre acumulado incluye ventas posteriores (cashSales=${closed.result.cashSales}, cashCollections=${closed.result.cashCollections}, cashExpenses=${closed.result.cashExpenses}, claimCash=${closed.result.claimCash})`);checks++
+ assert.equal(closed.result.cashDifference,-2.5,'el cierre concilia el efectivo declarado contra ventas/cobros/egresos');checks++
+ await command(seller,'sale',{sourceLocation:'route',routeId:route,routeName:'QA ruta',dispatchId:dispatch.id,effectiveDayKey:date(-1),lateEntryReason:'No debe pasar',lines:[{productId:pid,quantity:0.25,actualUnitPrice:10}],cashAmount:2.5,qrAmount:0,creditAmount:0,paymentKind:'cash'},'rejected');checks++
  const sellerClient=env.authenticatedContext(seller).firestore()
  await assertFails(setDoc(doc(sellerClient,'restaurants','sanjose','distOperations',`${prefix}-forbidden-review`),{id:`${prefix}-forbidden-review`,restaurantId:'sanjose',createdBy:seller,createdAt:new Date().toISOString(),type:'reviewVariance',payload:{closureId:`closure_${dispatch.id}`,reviewed:true},status:'queued'}));checks++
  await command(admin,'reviewVariance',{closureId:`closure_${dispatch.id}`,reviewed:true})
@@ -177,9 +193,9 @@ ok(portfolioCollection.result.allocations[0].sourceType==='opening_balance'&&por
  ok(editedSale.lines[0].quantity===1&&editedSale.effectiveSnapshot.lines[0].quantity===2&&correction.result.revision===1,'corrección conserva venta original y guarda versión auditada')
  ok((await read('distBalances',`central__${editPid}`)).quantity===1,'corrección ajusta stock transaccionalmente')
  const request=await command(warehouse,'adjustmentRequest',{warehouseId:wh,line:{productId:pid,quantity:-0.5},note:'Merma solicitada QA'})
- ok(request.result.status==='pending'&&(await read('distBalances',`warehouse__${wh}__${pid}`)).quantity===1,'solicitud de Almacén no descuenta stock antes de aprobarse')
+ ok(request.result.status==='pending'&&(await read('distBalances',`warehouse__${wh}__${pid}`)).quantity===0.5,'solicitud de Almacén no descuenta stock antes de aprobarse')
  await command(admin,'reviewAdjustmentRequest',{requestId:request.id,approve:true})
- ok((await read('distAdjustmentRequests',request.id)).status==='approved'&&(await read('distBalances',`warehouse__${wh}__${pid}`)).quantity===0.5,'Administración aprueba y recién entonces se descuenta stock')
+ ok((await read('distAdjustmentRequests',request.id)).status==='approved'&&(await read('distBalances',`warehouse__${wh}__${pid}`)).quantity===0,'Administración aprueba y recién entonces se descuenta stock')
  const validPhoto='data:image/jpeg;base64,/9j/2Q=='
  await setDoc(doc(adminClient,'restaurants','sanjose','distProducts',pid2),{photoDataUrl:validPhoto},{merge:true});checks++
  await assertFails(setDoc(doc(adminClient,'restaurants','sanjose','distProducts',pid2),{photoDataUrl:'data:image/png;base64,AAAA'},{merge:true}));checks++
