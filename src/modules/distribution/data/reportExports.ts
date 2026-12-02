@@ -1,3 +1,5 @@
+import { expenseDisbursements } from '../domain/expenseAccounting'
+import { computeOperatingResult } from '../domain/operatingResult'
 import { jsPDF, autoTable, Workbook } from "../../../lib/documentLibraries.ts";
 import type { CellHookData } from "jspdf-autotable";
 import type { DistributionData } from "../state/useDistributionStore";
@@ -63,6 +65,7 @@ type Cell = string | number | null;
 export type ReportSaleLine = DistSaleLine & { sale?: DistSale };
 
 export interface ReportSheetMeta {
+  disbursements?: ReturnType<typeof expenseDisbursements>;
   profitReport?: ProductProfitReport;
   agg?: CustomerPurchasesAggregation;
   lines?: ReportSaleLine[];
@@ -449,28 +452,23 @@ export function reportSheets(
         (!c.sellerUid && data.sales.some((s) => s.id === c.saleId && s.sellerUid === seller))),
   );
   const lines = sales.flatMap((s) => s.lines.map((l) => ({ ...l, sale: s })));
-  const losses = data.movements
-    .filter(inScope)
-    .filter((m) => !m.reversedAt)
-    .filter(
-      (m) =>
-        m.type === "shortage" || m.type === "return_waste" || m.type === "return_waste_unassigned" || m.type === "courtesy" ||
-        (m.type === "adjustment" && m.centralDelta < 0),
-    );
-  const lossCost = round2(losses.reduce((n, l) => n + (l.lossCost || 0), 0));
-  const costKnown =
-    lines.every((l) => typeof l.costTotal === "number") &&
-    claims.every((c) => typeof c.additionalCost === "number") &&
-    Boolean(seller || losses.every((m) => typeof m.lossCost === "number"));
-  const revenue = round2(
-      sales.reduce((n, s) => n + s.total, 0) +
-        claims.reduce((n, c) => n + c.revenueDelta, 0),
-    ),
-    cost = round2(
-      lines.reduce((n, l) => n + (l.costTotal || 0), 0) +
-        claims.reduce((n, c) => n + (c.additionalCost || 0), 0),
-    ),
-    spent = round2(expenses.reduce((n, e) => n + e.amount, 0));
+  const economicClaims = data.claims.filter(claim => !seller || (claim.saleSellerUid || claim.sellerUid) === seller);
+  const financialResult = computeOperatingResult(allSales, economicClaims, expenses, data.movements, days, route, data.routes);
+  const revenue = financialResult.netSales;
+  const cost = financialResult.costOfSales;
+  const costKnown = financialResult.costsKnown;
+  const spent = round2(Object.entries(financialResult.expenseTotals)
+    .filter(([group]) => group !== 'production_input').reduce((sum, [, amount]) => sum + amount, 0));
+  const lossCost = financialResult.losses === null || financialResult.courtesyCost === null
+    ? null : round2(financialResult.losses + financialResult.courtesyCost);
+  const disbursements = expenseDisbursements(expenses);
+  const [cashOut, transferOut, otherOut, totalOut] = (['cash', 'transfer', 'other', 'total'] as const)
+    .map(key => round2(disbursements.reduce((sum, row) => sum + row[key], 0)));
+  const paidByExpenseId = new Map(disbursements.map(row => [row.expense.id, row.total]));
+  const netFlow = round2(sales.reduce((sum, row) => sum + row.cashAmount + row.qrAmount, 0)
+    + collections.reduce((sum, row) => sum + row.amount, 0)
+    + claims.filter(isSettledClaimCashMovement).reduce((sum, row) => sum + row.cashIn - row.cashOut + row.qrIn - row.qrOut, 0)
+    - totalOut);
   const warehouseName = (id?: string) => {
     if (!id || id === "central") return "Almacén central";
     return reportRecordName(
@@ -569,13 +567,13 @@ export function reportSheets(
       headers: ["Concepto", "Importe (Bs)"],
       rows: [
         ["Ventas netas de cambios y devoluciones", revenue],
-        ["Costo de producción registrado de lo vendido y reemplazos", costKnown ? cost : null],
-        ["Margen bruto", costKnown ? round2(revenue - cost) : null],
-        ["Gastos de ruta registrados", spent],
-        ["Pérdidas y mermas de inventario", seller ? null : costKnown ? lossCost : null],
+        ["Costo de producción registrado de lo vendido y reemplazos", cost],
+        ["Margen bruto", financialResult.grossMargin],
+        ["Gastos operativos registrados", spent],
+        ["Pérdidas y mermas de inventario", seller ? null : lossCost],
         [
           "Resultado operativo estimado / Ganancia operativa estimada",
-          seller ? null : costKnown ? round2(revenue - cost - spent - lossCost) : null,
+          seller ? null : financialResult.operatingResult,
         ],
         [
           "Estado de costos",
@@ -585,14 +583,14 @@ export function reportSheets(
         ],
       ],
       meta: {
-        grossSales: round2(sales.reduce((n, s) => n + s.total, 0)),
-        returnsDelta: round2(claims.reduce((n, c) => n + c.revenueDelta, 0)),
+        grossSales: financialResult.grossSales,
+        returnsDelta: financialResult.adjustments,
         revenue,
-        cost: costKnown ? cost : 0,
-        grossMargin: costKnown ? round2(revenue - cost) : 0,
+        cost: cost ?? 0,
+        grossMargin: financialResult.grossMargin ?? 0,
         spent,
-        lossCost: seller ? 0 : (costKnown ? lossCost : 0),
-        operatingProfit: seller ? 0 : (costKnown ? round2(revenue - cost - spent - lossCost) : 0),
+        lossCost: seller ? 0 : lossCost ?? 0,
+        operatingProfit: seller ? 0 : financialResult.operatingResult ?? 0,
         costKnown,
         seller,
       },
@@ -782,18 +780,16 @@ export function reportSheets(
     {
       id: 'cashFlow',
       name: "Movimiento de efectivo",
-      headers: ["Concepto", "Efectivo (Bs)", "QR (Bs)", "Total (Bs)"],
+      headers: ["Concepto", "Efectivo (Bs)", "QR / transferencia (Bs)", "Otros (Bs)", "Total (Bs)"],
       rows: [
-        ["Cobros de ventas", round2(sales.reduce((n, s) => n + s.cashAmount, 0)), round2(sales.reduce((n, s) => n + s.qrAmount, 0)), round2(sales.reduce((n, s) => n + s.cashAmount + s.qrAmount, 0))],
-        ["Cobros originales de ventas anuladas", voidedReceiptTotals.cash, voidedReceiptTotals.qr, voidedReceiptTotals.total],
-        ["Cobros de cartera", round2(collections.reduce((n, c) => n + (c.cashAmount ?? (c.method === "cash" ? c.amount : 0)), 0)), round2(collections.reduce((n, c) => n + (c.qrAmount ?? (c.method === "qr" ? c.amount : 0)), 0)), round2(collections.reduce((n, c) => n + c.amount, 0))],
-        ["Cambios y devoluciones", round2(claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.cashIn - c.cashOut, 0)), round2(claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.qrIn - c.qrOut, 0)), round2(claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.cashIn - c.cashOut + c.qrIn - c.qrOut, 0))],
-        ["Gastos", -spent, 0, -spent],
-        ["FLUJO NETO", "", "", round2(sales.reduce((n, s) => n + s.cashAmount + s.qrAmount, 0) + voidedReceiptTotals.total + collections.reduce((n, c) => n + c.amount, 0) + claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.cashIn - c.cashOut + c.qrIn - c.qrOut, 0) - spent)],
+        ["Cobros de ventas", round2(sales.reduce((n, s) => n + s.cashAmount, 0)), round2(sales.reduce((n, s) => n + s.qrAmount, 0)), 0, round2(sales.reduce((n, s) => n + s.cashAmount + s.qrAmount, 0))],
+        ["Cobros originales de ventas anuladas", voidedReceiptTotals.cash, voidedReceiptTotals.qr, 0, voidedReceiptTotals.total],
+        ["Cobros de cartera", round2(collections.reduce((n, c) => n + (c.cashAmount ?? (c.method === "cash" ? c.amount : 0)), 0)), round2(collections.reduce((n, c) => n + (c.qrAmount ?? (c.method === "qr" ? c.amount : 0)), 0)), 0, round2(collections.reduce((n, c) => n + c.amount, 0))],
+        ["Cambios y devoluciones", round2(claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.cashIn - c.cashOut, 0)), round2(claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.qrIn - c.qrOut, 0)), 0, round2(claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.cashIn - c.cashOut + c.qrIn - c.qrOut, 0))],
+        ["Salidas pagadas", -cashOut, -transferOut, -otherOut, -totalOut],
+        ["FLUJO NETO", "", "", "", round2(netFlow + voidedReceiptTotals.total)],
       ],
-      meta: {
-        netFlow: round2(sales.reduce((n, s) => n + s.cashAmount + s.qrAmount, 0) + voidedReceiptTotals.total + collections.reduce((n, c) => n + c.amount, 0) + claims.filter(isSettledClaimCashMovement).reduce((n, c) => n + c.cashIn - c.cashOut + c.qrIn - c.qrOut, 0) - spent),
-      },
+      meta: { netFlow: round2(netFlow + voidedReceiptTotals.total), disbursements },
     },
     {
       id: 'credits',
@@ -866,7 +862,7 @@ export function reportSheets(
     {
       id: 'expenses',
       name: "Gastos",
-      headers: ["Fecha", "Ruta", "Responsable", "Concepto", "Detalle de cantidad/precio o artículos", "Importe (Bs)"],
+      headers: ["Fecha", "Ruta", "Responsable", "Concepto", "Detalle de cantidad/precio o artículos", "Compra o gasto registrado (Bs)", "Salida pagada (Bs)"],
       rows: [
         ...expenses.map((e) => [
         reportDateTime(e.createdAt),
@@ -874,9 +870,10 @@ export function reportSheets(
         reportPersonName(e.registeredByName),
         e.concept,
         e.expenseQuantity !== undefined ? `${e.expenseQuantity} ${e.expenseUnit === 'other' ? e.expenseUnitLabel || 'otra unidad' : e.expenseUnit || 'unidades'} × Bs ${Number(e.expenseUnitPrice || 0).toFixed(2)} = Bs ${Number(e.amount).toFixed(2)}` : e.purchaseLines?.map(line => `${line.description}: ${line.quantity} ${line.unit === 'other' ? line.unitLabel || 'otra unidad' : line.unit}; unitario Bs ${line.unitPrice}; total Bs ${line.total}; merma ${line.wasteQuantity}; neto ${line.netUsableQuantity}`).join(" | ") || "",
-        e.amount,
+        e.transactionKind === "supplier_payment" ? null : e.amount,
+        paidByExpenseId.get(e.id) ?? 0,
         ] as Cell[]),
-        ["TOTAL", "", "", "", "", round2(expenses.reduce((n, e) => n + e.amount, 0))],
+        ["TOTAL", "", "", "", "", round2(expenses.filter(e => e.transactionKind !== "supplier_payment").reduce((n, e) => n + e.amount, 0)), totalOut],
       ],
     },
     {
@@ -1371,11 +1368,12 @@ export async function exportPdf(
 
     const meta = sheet.meta || {};
     const revenue = meta.revenue ?? Number(sheet.rows[0]?.[1] || 0);
-    const cost = meta.cost ?? Number(sheet.rows[1]?.[1] || 0);
-    const grossMargin = meta.grossMargin ?? Number(sheet.rows[2]?.[1] || 0);
+    const cost = sheet.rows[1]?.[1];
+    const grossMargin = sheet.rows[2]?.[1];
     const spent = meta.spent ?? Number(sheet.rows[3]?.[1] || 0);
-    const lossCost = meta.lossCost ?? Number(sheet.rows[4]?.[1] || 0);
-    const operatingProfit = meta.operatingProfit ?? Number(sheet.rows[5]?.[1] || 0);
+    const lossCost = sheet.rows[4]?.[1];
+    const operatingProfit = sheet.rows[5]?.[1];
+    const historicalMoney = (value: Cell | undefined) => typeof value === "number" ? formatBsCurrency(value) : "No disponible";
     const grossSales = meta.grossSales ?? revenue;
     const returnsDelta = meta.returnsDelta ?? 0;
 
@@ -1392,13 +1390,13 @@ export async function exportPdf(
 
     pdf.setFontSize(18);
     pdf.setTextColor(200, 16, 46);
-    pdf.text(formatBsCurrency(operatingProfit), 20, 50);
+    pdf.text(historicalMoney(operatingProfit), 20, 50);
 
     pdf.setFont("helvetica", "normal");
     pdf.setFontSize(7.5);
     pdf.setTextColor(71, 85, 105);
     pdf.text(
-      `Ventas netas (${formatBsCurrency(revenue)})  -  Costo de lo vendido (${formatBsCurrency(cost)})  -  Gastos (${formatBsCurrency(spent)})  -  Pérdidas (${formatBsCurrency(lossCost)})`,
+      `Ventas netas (${formatBsCurrency(revenue)})  -  Costo de lo vendido (${historicalMoney(cost)})  -  Gastos (${formatBsCurrency(spent)})  -  Pérdidas (${historicalMoney(lossCost)})`,
       20,
       57,
     );
@@ -1410,11 +1408,11 @@ export async function exportPdf(
         ["1", "Ventas brutas antes de devoluciones", "Total de ventas iniciales entregadas en el periodo", formatBsCurrency(grossSales)],
         ["2", "(-) Ajustes por cambios y devoluciones", "Devoluciones y productos compensados en ruta", `- ${formatBsCurrency(Math.abs(returnsDelta))}`],
         ["3", "(=) VENTAS NETAS", "Ingreso comercial neto tras devoluciones", formatBsCurrency(revenue)],
-        ["4", "(-) Costo de producción de productos vendidos y reemplazos", "Costo de producción registrado de los productos comercializados", `- ${formatBsCurrency(cost)}`],
-        ["5", "(=) MARGEN BRUTO", "Diferencia directa entre ventas netas y costo de producción", formatBsCurrency(grossMargin)],
-        ["6", "(-) Gastos registrados de ruta", "Combustible, viáticos y gastos validados", `- ${formatBsCurrency(spent)}`],
-        ["7", "(-) Pérdidas y mermas registradas", "Faltantes en conciliaciones y mermas de almacén", `- ${formatBsCurrency(lossCost)}`],
-        ["8", "(=) RESULTADO OPERATIVO ESTIMADO / GANANCIA OPERATIVA", "Ganancia operativa estimada del negocio en este periodo", formatBsCurrency(operatingProfit)],
+        ["4", "(-) Costo de producción de productos vendidos y reemplazos", "Costo de producción registrado de los productos comercializados", `- ${historicalMoney(cost)}`],
+        ["5", "(=) MARGEN BRUTO", "Diferencia directa entre ventas netas y costo de producción", historicalMoney(grossMargin)],
+        ["6", "(-) Gastos operativos registrados", "Gastos operativos por devengo, sin pagos duplicados", `- ${formatBsCurrency(spent)}`],
+        ["7", "(-) Pérdidas y mermas registradas", "Faltantes en conciliaciones y mermas de almacén", `- ${historicalMoney(lossCost)}`],
+        ["8", "(=) RESULTADO OPERATIVO ESTIMADO / GANANCIA OPERATIVA", "Ganancia operativa estimada del negocio en este periodo", historicalMoney(operatingProfit)],
       ],
       theme: "grid",
       headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8 },
@@ -1750,7 +1748,7 @@ export async function exportPdf(
       `Periodo: ${description}`,
     );
 
-    const netFlow = Number(sheet.meta?.netFlow ?? (sheet.rows[sheet.rows.length - 1]?.[3] || 0));
+    const netFlow = Number(sheet.meta?.netFlow ?? (sheet.rows[sheet.rows.length - 1]?.at(-1) || 0));
     const pageWidth = pdf.internal.pageSize.getWidth();
 
     pdf.setFillColor(248, 250, 252);

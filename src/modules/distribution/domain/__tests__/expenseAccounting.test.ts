@@ -1,6 +1,6 @@
 import type { DistExpense } from '../../types.ts'
 import { computeSellerBreakdown } from '../engine.ts'
-import { expenseCashPaidAmount, expenseMatchesPaymentFilter, expenseOtherPaidAmount, expenseTransferPaidAmount } from '../expenseAccounting.ts'
+import { expenseDisbursements, expenseCashPaidAmount, expenseMatchesPaymentFilter, expenseOtherPaidAmount, expenseTransferPaidAmount } from '../expenseAccounting.ts'
 import { summarizeActiveExpenses } from '../expenseReview.ts'
 import { DEFAULT_EXPENSE_CATEGORIES, listExpenseGroups, mergeExpenseCategories } from '../expenseCategories.ts'
 
@@ -45,3 +45,13 @@ check(mergedCategories.some(category => category.id === 'administration-1') && m
 const customGroup = { id: 'custom-admin', restaurantId: 'sanjose', branchId: 'main', createdAt: '', createdBy: 'admin', dayKey: '', schemaVersion: 1, name: 'Administración local', active: true, order: 20, economicType: 'operating_expense' as const }
 check(listExpenseGroups([customGroup]).some(group => group.id === customGroup.id && group.label === customGroup.name), 'los grupos personalizados usan nombres visibles sin perder su ID')
 console.log('PASS expense accounting: compra, crédito, pagos y caja separados')
+
+const invoice = { ...base, id: 'invoice', amount: 100, transactionKind: 'supplier_purchase', paymentMethod: 'credit', cashPaidAmount: 0 } as DistExpense
+const installment = { ...cashPayment, id: 'installment', amount: 40, cashPaidAmount: 40, payableId: invoice.id }
+const settlement = { ...installment, id: 'settlement', dayKey: '2026-12-02', amount: 60, cashPaidAmount: 0, transferPaidAmount: 60, paymentMethod: 'transfer' } as DistExpense
+check(expenseDisbursements([invoice]).length === 0, 'obligación sin pago no sale de caja')
+check(expenseDisbursements([invoice, installment]).reduce((n, row) => n + row.total, 0) === 40, 'compra más abono cuentan solo el pago')
+check(expenseDisbursements([invoice, installment, settlement]).reduce((n, row) => n + row.total, 0) === 100, 'liquidación posterior completa sin duplicar')
+check(expenseDisbursements([invoice, { ...invoice, paymentMethod: 'cash', cashPaidAmount: 100, voided: true }]).length === 0, 'anulación excluida')
+check(expenseDisbursements([{ ...invoice, paymentMethod: 'cash', cashPaidAmount: 100 }])[0]?.total === 100, 'compra de contado se paga una sola vez')
+check(expenseDisbursements([{ ...invoice, paymentMethod: 'mixed', cashPaidAmount: 30, transferPaidAmount: 20 }])[0]?.total === 50, 'adelanto mixto conserva desembolso real')

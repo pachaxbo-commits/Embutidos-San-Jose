@@ -1,3 +1,4 @@
+import { effectiveExpenseEconomicType } from './expenseReview.ts'
 import { isAuditedPhysicalLoss } from './physicalLoss.ts'
 import type {
   DistClaim,
@@ -534,7 +535,7 @@ export function computeProductProfitReport(
 
   // 6. Resultado Operativo Estimado (compatibilidad idéntica a Resumen)
   const spent = round2(expenses
-    .filter((expense) => !expense.voided && expense.transactionKind !== 'supplier_payment' && expense.economicType !== 'production_input' && expense.affectsOperatingResult !== false)
+    .filter((expense) => !expense.voided && !expense.pendingConfirmation && expense.transactionKind !== 'supplier_payment' && effectiveExpenseEconomicType(expense) === 'operating_expense')
     .reduce((n, expense) => n + expense.amount, 0))
   const losses = movements
     .filter((m) => !m.reversedAt)

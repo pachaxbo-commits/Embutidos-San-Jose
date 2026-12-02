@@ -29,3 +29,14 @@ export function expenseMatchesPaymentFilter(expense: DistExpense, filter: 'all' 
   return expense.paymentMethod === 'credit' || (expense.transactionKind === 'supplier_purchase'
     && Number(expense.amount) > expenseCashPaidAmount(expense) + expenseTransferPaidAmount(expense) + expenseOtherPaidAmount(expense))
 }
+
+/** Egresos is the cash ledger. Payables and supplier-payment receipts mirror it. */
+export function expenseDisbursements(expenses: readonly DistExpense[]) {
+  return expenses.filter(expense => !expense.voided && !expense.pendingConfirmation).flatMap(expense => {
+    const cash = expenseCashPaidAmount(expense)
+    const transfer = expenseTransferPaidAmount(expense)
+    const other = expenseOtherPaidAmount(expense)
+    const total = Math.round((cash + transfer + other) * 100) / 100
+    return total > 0 ? [{ expense, cash, transfer, other, total }] : []
+  })
+}

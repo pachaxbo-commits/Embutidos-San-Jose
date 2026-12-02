@@ -990,10 +990,20 @@ export function ReportsView({ session, data }: DistributionViewProps) {
                         {sheet.rows.map((row, index) => (
                           <div key={index} className="flex items-center justify-between rounded-xl bg-slate-50 p-2.5 text-xs font-bold text-slate-800">
                             <span>{row[0]}</span>
-                            <span className="tabular-nums">{typeof row[3] === 'number' ? formatBs(row[3]) : row[3]}</span>
+                            <span className="tabular-nums">{typeof row[4] === 'number' ? formatBs(row[4]) : row[4]}</span>
                           </div>
                         ))}
                       </div>
+                    <details className="mt-3 text-sm">
+                        <summary className="cursor-pointer font-bold">Ver detalle de salidas pagadas</summary>
+                        <p className="my-2">Incluye efectivo, QR / transferencia y otros pagos registrados.</p>
+                        {sheet.meta?.disbursements?.map(({ expense, cash, transfer, other, total }) => <div key={expense.id} className="border-t py-2">
+                          <strong>{expense.dayKey} · {expense.concept} · {formatBs(total)}</strong>
+                          <p>{expense.supplierName} · {expense.registeredByName} · {expense.routeName}</p>
+                          <p>Efectivo {formatBs(cash)} · QR / transferencia {formatBs(transfer)} · Otros {formatBs(other)}</p>
+                          <p>{expense.transactionKind === 'supplier_payment' ? 'Pago a proveedor' : expense.transactionKind === 'supplier_purchase' ? 'Compra' : 'Gasto'} {expense.payableId || ''}</p>
+                        </div>)}
+                      </details>
                     </SectionCard>
                   )
                 })()}
