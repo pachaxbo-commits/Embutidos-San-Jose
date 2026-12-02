@@ -866,14 +866,14 @@ export function reportSheets(
     {
       id: 'expenses',
       name: "Gastos",
-      headers: ["Fecha", "Ruta", "Responsable", "Concepto", "Detalle de artículos de compra", "Importe (Bs)"],
+      headers: ["Fecha", "Ruta", "Responsable", "Concepto", "Detalle de cantidad/precio o artículos", "Importe (Bs)"],
       rows: [
         ...expenses.map((e) => [
         reportDateTime(e.createdAt),
         reportRecordName(e.routeName, "Ruta registrada"),
         reportPersonName(e.registeredByName),
         e.concept,
-        e.purchaseLines?.map(line => `${line.description}: ${line.quantity} ${line.unit === 'other' ? line.unitLabel || 'otra unidad' : line.unit}; unitario Bs ${line.unitPrice}; total Bs ${line.total}; merma ${line.wasteQuantity}; neto ${line.netUsableQuantity}`).join(" | ") || "",
+        e.expenseQuantity !== undefined ? `${e.expenseQuantity} ${e.expenseUnit === 'other' ? e.expenseUnitLabel || 'otra unidad' : e.expenseUnit || 'unidades'} × Bs ${Number(e.expenseUnitPrice || 0).toFixed(2)} = Bs ${Number(e.amount).toFixed(2)}` : e.purchaseLines?.map(line => `${line.description}: ${line.quantity} ${line.unit === 'other' ? line.unitLabel || 'otra unidad' : line.unit}; unitario Bs ${line.unitPrice}; total Bs ${line.total}; merma ${line.wasteQuantity}; neto ${line.netUsableQuantity}`).join(" | ") || "",
         e.amount,
         ] as Cell[]),
         ["TOTAL", "", "", "", "", round2(expenses.reduce((n, e) => n + e.amount, 0))],

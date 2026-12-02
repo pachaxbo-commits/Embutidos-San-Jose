@@ -57,6 +57,7 @@ import type {
   DistSupplierPayment,
   ExpenseGroupId,
   ExpenseEconomicType,
+  PurchaseUnit,
   DistProduct,
   DistReceivable,
   DistReceivableAdjustment,
@@ -1721,6 +1722,10 @@ export interface RegisterExpenseInput {
   presetId?: string
   concept: string
   amount: number
+  expenseQuantity?: number
+  expenseUnit?: PurchaseUnit
+  expenseUnitLabel?: string
+  expenseUnitPrice?: number
   group?: ExpenseGroupId
   groupId?: ExpenseGroupId
   groupName?: string

@@ -2933,6 +2933,18 @@ async function expense(o, p) {
   const groups = Object.keys(expenseBuiltinGroups);
   const paymentMethods = ["cash", "transfer", "other", ...(o.member.role === "admin" ? ["credit"] : [])];
   check(Number.isFinite(p.amount) && p.amount > 0, "Revisa el monto.");
+  const hasQuantityDetail = p.expenseQuantity !== undefined || p.expenseUnit !== undefined || p.expenseUnitLabel !== undefined || p.expenseUnitPrice !== undefined;
+  if (hasQuantityDetail) {
+    const quantity = Number(p.expenseQuantity);
+    const unitPrice = Number(p.expenseUnitPrice);
+    const units = ["kg", "g", "unit", "box", "sack", "liter", "other"];
+    check(Number.isFinite(quantity) && quantity > 0 && quantity <= 1e9, "La cantidad del egreso debe ser mayor a cero.");
+    check(Number.isFinite(unitPrice) && unitPrice > 0 && unitPrice <= 1e9, "El precio unitario del egreso no es válido.");
+    check(Math.abs(unitPrice - round(unitPrice)) < 1e-9, "El precio unitario debe tener como máximo dos decimales.");
+    check(units.includes(p.expenseUnit), "La unidad de medida del egreso no es válida.");
+    check(p.expenseUnit !== "other" || (String(p.expenseUnitLabel || "").trim().length > 0 && String(p.expenseUnitLabel).trim().length <= 32), "Describe la unidad de medida del egreso.");
+    check(round(quantity * unitPrice) === round(p.amount), "El importe no coincide con la cantidad por el precio unitario.");
+  }
   check(!p.paymentMethod || paymentMethods.includes(p.paymentMethod), "La forma de pago no es válida.");
   check(p.paymentMethod !== "credit" || o.member.role === "admin", "Solo Administración puede registrar egresos operativos a crédito.");
   check(!p.dayKey || validDate(p.dayKey), "La fecha del egreso no es válida.");
@@ -3086,6 +3098,7 @@ async function expense(o, p) {
     classificationSource,
     concept,
     amount: round(p.amount),
+    ...(hasQuantityDetail ? { expenseQuantity: Number(p.expenseQuantity), expenseUnit: p.expenseUnit, ...(p.expenseUnit === "other" ? { expenseUnitLabel: String(p.expenseUnitLabel).trim() } : {}), expenseUnitPrice: round(p.expenseUnitPrice) } : {}),
     routeId: p.routeId,
     routeName: p.routeName,
     registeredByUid: o.actor,

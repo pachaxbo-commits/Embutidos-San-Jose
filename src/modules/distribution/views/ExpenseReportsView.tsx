@@ -401,7 +401,7 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
     const detailHeaders = ['Fecha', 'Grupo', 'Categoría', 'Proveedor', 'Concepto', 'Importe (Bs)', 'Pago', 'Estado', 'Comprobante', 'Responsable', 'Origen', 'ID operación', 'Concepto original', 'Efectivo (Bs)', 'Transferencia (Bs)', 'Otro (Bs)', 'Observación']
     const detailRows = visibleExpenses.map(row => [
       row.dayKey, row.groupName || row.group || 'Histórico', row.categoryName || 'Histórico', row.supplierName || '',
-      row.purchaseLines?.length ? 'Compra · ' + row.purchaseLines.length + ' artículos' : row.concept,
+      row.expenseQuantity !== undefined ? `${row.concept} · ${row.expenseQuantity} ${row.expenseUnit === 'other' ? row.expenseUnitLabel || 'unidad' : row.expenseUnit || 'unidades'} × Bs ${Number(row.expenseUnitPrice || 0).toFixed(2)}` : row.purchaseLines?.length ? 'Compra · ' + row.purchaseLines.length + ' artículos' : row.concept,
       row.amount, moneyMethod(row.paymentMethod), expensePaymentStatus(row),
       [row.purchaseReceiptType, row.purchaseReceiptNumber || row.id.slice(-8)].filter(Boolean).join(' '), workerName(row.registeredByUid, row.registeredByName), row.routeName, row.id, row.concept,
       expenseCashPaidAmount(row), expenseTransferPaidAmount(row), expenseOtherPaidAmount(row), row.note || '',
@@ -893,6 +893,7 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
                                     <p>
                                       {row.routeName} · {workerName(row.registeredByUid, row.registeredByName)} · {moneyMethod(row.paymentMethod)} · {expensePaymentStatus(row)}
                                     </p>
+                                    {row.expenseQuantity !== undefined && <p className="font-semibold text-slate-700">{row.expenseQuantity} {row.expenseUnit === 'other' ? row.expenseUnitLabel || 'unidad' : row.expenseUnit || 'unidades'} × {formatBs(row.expenseUnitPrice || 0)} = {formatBs(row.amount)}</p>}
                                     {row.supplierName && !row.purchaseLines?.length && (
                                       <p className="font-semibold text-slate-700">
                                         Proveedor: {row.supplierName}

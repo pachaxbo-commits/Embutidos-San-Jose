@@ -518,7 +518,7 @@ export async function printOperationalSheet(title: string, subtitle: string, row
 export async function generateClosurePdf(closure: DistClosure) {
   closure = closureRectificationView(closure, closure.rectificationView || 'corrected')
 
-  const doc = new jsPDF({ orientation: 'landscape', format: 'letter' })
+  const doc = new jsPDF({ orientation: 'landscape', format: 'a4' })
   const pageWidth = doc.internal.pageSize.getWidth()
   const pageHeight = doc.internal.pageSize.getHeight()
 
@@ -651,6 +651,29 @@ export async function generateClosurePdf(closure: DistClosure) {
     y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8
   }
 
+  // El arqueo siempre empieza en una hoja propia; repetir los datos de ruta
+  // permite imprimir y firmar esa hoja de manera independiente.
+  if (closure.products?.length || closure.rectification || reopenEvents.length) {
+    doc.addPage()
+    doc.setFillColor(200, 16, 46)
+    doc.rect(0, 0, pageWidth, 6, 'F')
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(14)
+    doc.setTextColor(200, 16, 46)
+    doc.text('EMBUTIDOS SAN JOSÉ', 14, 16)
+    doc.setFontSize(10)
+    doc.setTextColor(30, 41, 59)
+    doc.text(isDirectOrAdmin ? 'HOJA DE ARQUEO Y CIERRE DE CAJA ADMINISTRACIÓN' : 'HOJA DE CONCILIACIÓN FÍSICA Y CIERRE DE RUTA', 14, 22)
+    doc.setFillColor(248, 250, 252)
+    doc.rect(14, 26, pageWidth - 28, 18, 'F')
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8)
+    doc.setTextColor(51, 65, 85)
+    doc.text(`Cierre N°: ${closure.id.slice(-6).toUpperCase()} · Fecha: ${closeDate}`, 18, 33)
+    doc.text(`Ruta / Canal: ${closure.routeName} · Responsable: ${closure.distributorName} · Recibe: ${closure.warehouseResponsibleName || closure.closedBy || 'Administración'}`, 18, 39)
+    y = 51
+  }
+
   // SECCIÓN 2: CUADRE FINANCIERO Y EFECTIVO (8 VALORES)
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(9.5)
@@ -670,6 +693,7 @@ export async function generateClosurePdf(closure: DistClosure) {
       ['4. Cobranzas en Efectivo', `Bs ${closure.cashCollections.toFixed(2)}`, 'Cobros en efectivo de créditos anteriores'],
       ['5. Cobranzas por QR', `Bs ${closure.qrCollections.toFixed(2)}`, 'Cobros por QR de créditos anteriores'],
       ['6. Gastos Operativos de Ruta', `- Bs ${closure.cashExpenses.toFixed(2)}`, 'Combustible, viáticos u otros autorizados'],
+      ...(closure.note?.trim() ? [['OBSERVACIONES DEL CIERRE', '', closure.note.trim()]] : []),
       ['7. EFECTIVO ESPERADO EN CAJA', `Bs ${closure.expectedCash.toFixed(2)}`, 'Fórmula: Ventas Ef. + Cobros Ef. - Gastos Ef. ± Reclamos'],
       ['8. EFECTIVO FÍSICO DECLARADO', `Bs ${(closure.physicalCashDeclared ?? 0).toFixed(2)}`, 'Efectivo real contado y entregado'],
       ['DIFERENCIA DE ARQUEO', diffLabel, diff === 0 ? 'Caja cuadrada sin diferencias' : (diff > 0 ? 'Sobrante en caja física' : 'Faltante en caja física')],
@@ -683,15 +707,16 @@ export async function generateClosurePdf(closure: DistClosure) {
       2: { cellWidth: pageWidth - 28 - 105, textColor: [71, 85, 105] },
     },
     didParseCell: (data) => {
-      if (data.row.index === 6) {
+      const label = String((Array.isArray(data.row.raw) ? data.row.raw[0] : '') || '')
+      if (label.startsWith('7. EFECTIVO ESPERADO')) {
         data.cell.styles.fillColor = [241, 245, 249]
         data.cell.styles.fontStyle = 'bold'
       }
-      if (data.row.index === 7) {
+      if (label.startsWith('8. EFECTIVO FÍSICO')) {
         data.cell.styles.fillColor = [238, 242, 255]
         data.cell.styles.fontStyle = 'bold'
       }
-      if (data.row.index === 8) {
+      if (label === 'DIFERENCIA DE ARQUEO') {
         data.cell.styles.fillColor = diff === 0 ? [236, 253, 245] : (diff > 0 ? [239, 246, 255] : [255, 241, 242])
         data.cell.styles.textColor = diff === 0 ? [6, 95, 70] : (diff > 0 ? [30, 64, 175] : [159, 18, 57])
         data.cell.styles.fontStyle = 'bold'

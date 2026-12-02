@@ -50,7 +50,7 @@ try {
   await root.collection('distRoutes').doc(routeId).set({ id: routeId, name: 'Ruta QA', active: true })
 
   // Security Rules are tested with authenticated client SDKs, not the Admin SDK.
-  for (const type of ['saveExpenseGroup', 'deleteExpenseGroup', 'saveExpenseCategory', 'deleteExpenseCategory', 'saveExpenseSupplier', 'paySupplierPayable', 'voidSupplierPayment', 'voidSupplierPurchase']) {
+  for (const type of ['saveExpenseGroup', 'deleteExpenseGroup', 'saveExpenseCategory', 'deleteExpenseCategory', 'saveExpenseSupplier', 'voidSupplierPayment', 'voidSupplierPurchase']) {
     await assertSucceeds(queuedFrom(admin, type, { sample: true })); checks++
     await assertFails(queuedFrom(warehouse, type, { sample: true })); checks++
     await assertFails(queuedFrom(distributor, type, { sample: true })); checks++
@@ -59,6 +59,7 @@ try {
   await assertSucceeds(queuedFrom(admin, 'registerSupplierPurchase', { sample: true })); checks++
   await assertFails(queuedFrom(warehouse, 'registerSupplierPurchase', { sample: true })); checks++
   await assertSucceeds(queuedFrom(distributor, 'registerSupplierPurchase', { sample: true })); checks++
+  await assertSucceeds(queuedFrom(distributor, 'paySupplierPayable', { sample: true })); checks++
   const adminDb = env.authenticatedContext(admin).firestore()
   for (const collection of ['distExpenseGroups', 'distSuppliers', 'distPayables', 'distSupplierPayments']) {
     await assertFails(setDoc(doc(adminDb, 'restaurants', 'sanjose', collection, `${prefix}-direct`), { id: `${prefix}-direct` })); checks++
@@ -88,6 +89,27 @@ try {
   ok(directAdminExpense.result.group === groupId && directAdminExpense.result.categoryId === categoryId && directAdminExpense.result.economicType === 'production_input' && directAdminExpense.result.classificationStatus === 'reviewed' && directAdminExpense.result.classificationSource === 'admin_review', 'categoría administrativa personalizada se registra directamente con clasificación revisada')
   const defaultAdminExpense = await command(admin, 'expense', { presetId: 'admin-category:administration-5', amount: 12, routeId: 'administracion', routeName: 'Administración', concept: 'Limpieza del local' })
   ok(defaultAdminExpense.result.categoryId === 'administration-5' && defaultAdminExpense.result.economicType === 'operating_expense' && defaultAdminExpense.result.classificationStatus === 'reviewed', 'Administración puede elegir una categoría inicial sin documento de override')
+  const unitExpenseId = `${prefix}-unit-expense`
+  const unitExpenseInput = { presetId: 'admin-category:administration-5', amount: 74.8, expenseQuantity: 20, expenseUnit: 'liter', expenseUnitPrice: 3.74, paymentMethod: 'cash', routeId: 'administracion', routeName: 'Administración', concept: 'Combustible por litros' }
+  const unitExpense = await command(admin, 'expense', unitExpenseInput, 'confirmed', unitExpenseId)
+  const unitExpenseRow = await read('distExpenses', unitExpenseId)
+  ok(unitExpenseRow.amount === 74.8 && unitExpenseRow.expenseQuantity === 20 && unitExpenseRow.expenseUnit === 'liter' && unitExpenseRow.expenseUnitPrice === 3.74 && unitExpenseRow.cashPaidAmount === 74.8, 'egreso detallado guarda cantidad decimal, unidad, precio unitario y sigue el flujo actual de caja')
+  const retriedUnitExpense = await command(admin, 'expense', unitExpenseInput, 'confirmed', unitExpenseId)
+  ok(retriedUnitExpense.result.id === unitExpenseId && (await read('distExpenses', unitExpenseId)).amount === 74.8, 'reintentar el mismo egreso detallado con su ID idempotente no duplica importe')
+  await command(admin, 'expense', { ...unitExpenseInput, amount: 75 }, 'rejected', `${prefix}-unit-expense-conflict`)
+  await command(admin, 'expense', { ...unitExpenseInput, expenseQuantity: 0, amount: 0 }, 'rejected', `${prefix}-unit-expense-zero`)
+  const roundedUnitExpense = await command(admin, 'expense', { ...unitExpenseInput, amount: 3.89, expenseQuantity: 3.111, expenseUnit: 'kg', expenseUnitPrice: 1.25 }, 'confirmed', `${prefix}-unit-expense-rounding`)
+  ok(roundedUnitExpense.result.amount === 3.89, 'las cantidades fraccionarias redondean a dos decimales del importe')
+  await command(admin, 'expense', { ...unitExpenseInput, amount: 74.82, expenseUnitPrice: 3.741 }, 'rejected', `${prefix}-unit-expense-precision`)
+  const distributorUnitExpense = await command(distributor, 'expense', { presetId: 'fuel', amount: 60, expenseQuantity: 5, expenseUnit: 'unit', expenseUnitPrice: 12, paymentMethod: 'cash', routeId, routeName: 'Ruta QA' })
+  ok(distributorUnitExpense.result.expenseQuantity === 5 && distributorUnitExpense.result.expenseUnitPrice === 12 && distributorUnitExpense.result.amount === 60, 'chofer registra cantidad y precio en el mismo permiso de egreso de ruta')
+  const qrUnitExpense = await command(admin, 'expense', { presetId: 'admin-category:administration-5', amount: 74.8, expenseQuantity: 20, expenseUnit: 'liter', expenseUnitPrice: 3.74, paymentMethod: 'transfer', routeId: 'administracion', routeName: 'Administración' })
+  ok(qrUnitExpense.result.transferPaidAmount === 74.8 && qrUnitExpense.result.cashPaidAmount === 0, 'el egreso detallado por QR conserva el destino contable de transferencias')
+  const creditUnitExpenseId = `${prefix}-unit-expense-credit`
+  await command(admin, 'expense', { presetId: 'admin-category:administration-5', amount: 74.8, expenseQuantity: 20, expenseUnit: 'liter', expenseUnitPrice: 3.74, paymentMethod: 'credit', supplierId, dayKey: '2026-12-02', routeId: 'administracion', routeName: 'Administración' }, 'confirmed', creditUnitExpenseId)
+  const creditUnitExpense = await read('distExpenses', creditUnitExpenseId)
+  const creditUnitPayable = await read('distPayables', creditUnitExpenseId)
+  ok(creditUnitExpense.cashPaidAmount === 0 && creditUnitExpense.transferPaidAmount === 0 && creditUnitPayable.totalAmount === 74.8 && creditUnitPayable.balance === 74.8, 'el egreso detallado a crédito genera la obligación y no sale de caja al registrarse')
   const maintenanceCreditId = `${prefix}-maintenance-credit`
   const maintenanceCredit = await command(admin, 'expense', { presetId: 'admin-category:administration-4', amount: 100, paymentMethod: 'credit', supplierId, dayKey: '2026-10-30', dueDayKey: '2026-11-15', purchaseReceiptType: 'receipt', purchaseReceiptNumber: 'MANT-0007', routeId: 'administracion', routeName: 'Administración', note: 'Mantenimiento eléctrico de ventana' }, 'confirmed', maintenanceCreditId)
   const maintenancePayable = await read('distPayables', maintenanceCreditId)

@@ -593,6 +593,11 @@ export interface DistExpense extends DistBaseDoc {
   classificationHistory?: Array<Record<string, unknown>>
   concept: string
   amount: number
+  /** Optional detail for general expenses; absent on historical rows. */
+  expenseQuantity?: number
+  expenseUnit?: PurchaseUnit
+  expenseUnitLabel?: string
+  expenseUnitPrice?: number
   routeId: string
   routeName: string
   registeredByUid: string
