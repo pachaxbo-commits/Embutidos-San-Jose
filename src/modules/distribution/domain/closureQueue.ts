@@ -30,13 +30,15 @@ function differenceFlags(closure: DistClosure | null) {
   return { hasPhysicalDifferences, hasCashDifference, hasMerma, hasDifferences: hasPhysicalDifferences || hasCashDifference }
 }
 
+const boliviaDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
 export function boliviaDayKey(value?: string) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(date)
+  const parts = boliviaDateFormatter.formatToParts(date)
   const get = (type: string) => parts.find(part => part.type === type)?.value || ''
   return `${get('year')}-${get('month')}-${get('day')}`
 }

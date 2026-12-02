@@ -141,7 +141,10 @@
     "test:processing-quality-auth": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only firestore,auth,functions \"node firebase/tests/processingQualityAuthorization.test.mjs\"",
     "test:inventory-merma-e2e": "node scripts/run-inventory-merma-e2e.mjs",
     "test:physical-origin-reconciliation": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only firestore,auth \"node firebase/tests/physicalOriginReconciliation.test.mjs\"",
-    "test:lot-reconciliation-e2e": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only firestore,auth \"node firebase/tests/lotReconciliationE2e.test.mjs\""
+    "test:lot-reconciliation-e2e": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only firestore,auth \"node firebase/tests/lotReconciliationE2e.test.mjs\"",
+    "test:financial-integrity": "node scripts/test-financial-integrity.mjs",
+    "test:financial-report-exports": "node scripts/test-financial-report-exports.mjs",
+    "audit:financial": "node scripts/audit-financial.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.4.2",

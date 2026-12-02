@@ -1,3 +1,5 @@
+import { movementsForSeller } from '../domain/reportMovementScope'
+import { boliviaDayKey } from '../domain/closureQueue'
 import { expenseDisbursements } from '../domain/expenseAccounting'
 import { computeOperatingResult } from '../domain/operatingResult'
 import { jsPDF, autoTable, Workbook } from "../../../lib/documentLibraries.ts";
@@ -119,7 +121,7 @@ export function inventoryHistorySheet(
     return "Ubicación registrada";
   };
   const rows = data.movements
-    .filter(movement => days.includes(movement.dayKey || toDayKey(movement.createdAt)))
+    .filter(movement => days.includes(movement.dayKey || boliviaDayKey(movement.createdAt)))
     .map(movement => {
       const from = movement.fromLocation || "";
       const to = movement.toLocation || "";
@@ -375,7 +377,7 @@ export function warehouseReportSheets(
 export function reportAttributionError(data: DistributionData, days: string[], route = "", seller = ""): string | null {
   if (!seller) return null;
   const unresolved = data.claims.some(c =>
-    days.includes(c.dayKey || toDayKey(c.createdAt)) &&
+    days.includes(c.dayKey || boliviaDayKey(c.createdAt)) &&
     (!route || c.routeId === route) &&
     !c.sellerUid &&
     !data.sales.some(s => s.id === c.saleId && s.sellerUid),
@@ -386,9 +388,9 @@ export function reportAttributionError(data: DistributionData, days: string[], r
 export function sellerKilogramReportError(data: DistributionData, days: string[], route = "", seller = ""): string | null {
   if (data.operations.some(operation => operation.status === 'queued'))
     return 'Espera la confirmación de las operaciones pendientes antes de emitir el reporte de kilos.'
-  if (data.sales.some(sale => days.includes(sale.dayKey || toDayKey(sale.createdAt)) && (!route || matchesRoute(sale.routeId, route)) && (!seller || sale.sellerUid === seller) && sale.pendingConfirmation))
+  if (data.sales.some(sale => days.includes(sale.dayKey || boliviaDayKey(sale.createdAt)) && (!route || matchesRoute(sale.routeId, route)) && (!seller || sale.sellerUid === seller) && sale.pendingConfirmation))
     return 'Hay ventas pendientes de sincronización en el período. No se emitió el reporte parcial.'
-  const unresolvedClaim = data.claims.some(claim => days.includes(claim.dayKey || toDayKey(claim.createdAt))
+  const unresolvedClaim = data.claims.some(claim => days.includes(claim.dayKey || boliviaDayKey(claim.createdAt))
     && (!route || matchesRoute(cashMovementRouteId(claim), route))
     && (!seller || cashMovementSellerUid(claim) === seller)
     && !claim.sellerUid
@@ -411,7 +413,7 @@ export function reportSheets(
     createdAt: string;
     routeId?: string;
   }) =>
-    days.includes(r.dayKey || toDayKey(r.createdAt)) &&
+    days.includes(r.dayKey || boliviaDayKey(r.createdAt)) &&
     (!route || matchesRoute(r.routeId, route));
   const allSales = data.sales.filter(
       (s) =>
@@ -445,7 +447,7 @@ export function reportSheets(
   const courtesySales = allSales.filter(s => s.saleKind === 'courtesy')
   const claims = data.claims.filter(
     (c) =>
-      days.includes(c.dayKey || toDayKey(c.createdAt)) &&
+      days.includes(c.dayKey || boliviaDayKey(c.createdAt)) &&
         (!route || matchesRoute(cashMovementRouteId(c), route)) &&
         (!seller ||
         cashMovementSellerUid(c) === seller ||
@@ -453,7 +455,8 @@ export function reportSheets(
   );
   const lines = sales.flatMap((s) => s.lines.map((l) => ({ ...l, sale: s })));
   const economicClaims = data.claims.filter(claim => !seller || (claim.saleSellerUid || claim.sellerUid) === seller);
-  const financialResult = computeOperatingResult(allSales, economicClaims, expenses, data.movements, days, route, data.routes);
+  const scopedMovements = movementsForSeller(data.movements, data.sales, data.closures, seller, data.openDispatches);
+  const financialResult = computeOperatingResult(allSales, economicClaims, expenses, scopedMovements, days, route, data.routes);
   const revenue = financialResult.netSales;
   const cost = financialResult.costOfSales;
   const costKnown = financialResult.costsKnown;

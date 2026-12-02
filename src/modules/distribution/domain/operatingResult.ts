@@ -1,6 +1,7 @@
+import { boliviaDayKey } from './closureQueue.ts'
 import { isAuditedPhysicalLoss } from './physicalLoss.ts'
 import type { DistClaim, DistExpense, DistRoute, DistSale, DistStockMovement } from '../types.ts'
-import { matchesRoute, round2, toDayKey } from './engine.ts'
+import { matchesRoute, round2 } from './engine.ts'
 import { computeProductProfitReport, type ProductProfitReport } from './productProfit.ts'
 import { effectiveExpenseGroup, expenseGroupLabel } from './expenseCategories.ts'
 import { effectiveExpenseEconomicType, isExpenseReviewPending } from './expenseReview.ts'
@@ -29,9 +30,9 @@ export function computeOperatingResult(
 ): OperatingResult {
   const inScope = (dayKey: string, routeId?: string) =>
     (dayKeys.length === 0 || dayKeys.includes(dayKey)) && (!routeFilter || matchesRoute(routeId || '', routeFilter))
-  const scopedSales = sales.filter((sale) => !sale.voidedAt && !sale.pendingConfirmation && inScope(sale.dayKey || toDayKey(sale.createdAt), sale.routeId))
-  const scopedClaims = claims.filter((claim) => inScope(claim.dayKey || toDayKey(claim.createdAt), claim.routeId))
-  const allScopedActiveExpenses = expenses.filter((expense) => !expense.voided && expense.transactionKind !== 'supplier_payment' && inScope(expense.dayKey || toDayKey(expense.createdAt), expense.routeId))
+  const scopedSales = sales.filter((sale) => !sale.voidedAt && !sale.pendingConfirmation && inScope(sale.dayKey || boliviaDayKey(sale.createdAt), sale.routeId))
+  const scopedClaims = claims.filter((claim) => inScope(claim.dayKey || boliviaDayKey(claim.createdAt), claim.routeId))
+  const allScopedActiveExpenses = expenses.filter((expense) => !expense.voided && !expense.pendingConfirmation && expense.transactionKind !== 'supplier_payment' && inScope(expense.dayKey || boliviaDayKey(expense.createdAt), expense.routeId))
   const scopedExpenses = allScopedActiveExpenses.filter((expense) => effectiveExpenseEconomicType(expense) === 'operating_expense')
   const productionInputs = allScopedActiveExpenses.filter((expense) => effectiveExpenseEconomicType(expense) === 'production_input')
   const pendingClassificationCount = allScopedActiveExpenses.filter(isExpenseReviewPending).length
@@ -41,7 +42,7 @@ export function computeOperatingResult(
   const pendingQuarantineCostBs = pendingQuarantineCostKnown
     ? round2(pendingQuarantineClaims.reduce((sum, claim) => sum + (claim.returnedCostCents ?? 0), 0) / 100)
     : null
-  const scopedMovements = movements.filter((movement) => !movement.reversedAt && inScope(movement.dayKey || toDayKey(movement.createdAt), movement.routeId))
+  const scopedMovements = movements.filter((movement) => !movement.reversedAt && !movement.pendingConfirmation && inScope(movement.dayKey || boliviaDayKey(movement.createdAt), movement.routeId))
   const routeNames = new Map(routes.map((route) => [route.id, route.name]))
   for (const sale of scopedSales) {
     if (sale.routeName && !sale.routeName.startsWith('route-')) routeNames.set(sale.routeId, sale.routeName)
@@ -69,11 +70,11 @@ export function computeOperatingResult(
   const expenseRows: OperatingResultExpenseRow[] = [...scopedExpenses, ...productionInputs].map((expense) => {
     const group = effectiveExpenseGroup(expense)
     const economicType = effectiveExpenseEconomicType(expense)
-    if (economicType === 'operating_expense') expenseTotals[group] = round2(expenseTotals[group] + expense.amount)
+    if (economicType === 'operating_expense') expenseTotals[group] = round2((expenseTotals[group] ?? 0) + expense.amount)
     else expenseTotals.production_input = round2(expenseTotals.production_input + expense.amount)
     return {
       id: expense.id,
-      dayKey: expense.dayKey || toDayKey(expense.createdAt),
+      dayKey: expense.dayKey || boliviaDayKey(expense.createdAt),
       group,
       groupLabel: expense.groupName || expenseGroupLabel(group),
       category: expense.categoryName || 'Por clasificar',
@@ -111,7 +112,7 @@ export function computeOperatingResult(
     fecha: line.dayKey, producto: line.productName, cantidad: line.quantity, cliente: line.customerName,
     origen: displayOrigin(undefined, line.routeName), responsable: line.sellerName, monto: line.saleBs,
   }))
-  const claimRows = economicClaims.map((claim) => ({ fecha: claim.dayKey || toDayKey(claim.createdAt), producto: claim.productName,
+  const claimRows = economicClaims.map((claim) => ({ fecha: claim.dayKey || boliviaDayKey(claim.createdAt), producto: claim.productName,
     tipo: claim.kind === 'return' ? 'Devolución' : 'Cambio', cliente: claim.customerName,
     origen: displayOrigin(claim.routeId, scopedSales.find((sale) => sale.id === claim.saleId)?.routeName), monto: claim.revenueDelta }))
   const movementTypeLabel: Record<DistStockMovement['type'], string> = {
@@ -127,17 +128,17 @@ export function computeOperatingResult(
     quarantine_release: 'Liberación auditada de cuarentena', quarantine_discard: 'Descarte auditado de cuarentena',
     customer_return: 'Devolución de cliente', transfer: 'Transferencia entre almacenes', sale_void: 'Anulación de venta',
   }
-  const movementRows = losses.map((movement) => ({ fecha: movement.dayKey || toDayKey(movement.createdAt), tipo: movementTypeLabel[movement.type],
+  const movementRows = losses.map((movement) => ({ fecha: movement.dayKey || boliviaDayKey(movement.createdAt), tipo: movementTypeLabel[movement.type],
     producto: movement.productName || 'Producto no disponible', origen: displayOrigin(movement.routeId), monto: movement.lossCost ?? 'Costo no registrado' }))
-  const courtesyRows = courtesies.map((sale, index) => ({ fecha: sale.dayKey || toDayKey(sale.createdAt), motivo: sale.courtesyReason || 'Cortesía',
+  const courtesyRows = courtesies.map((sale, index) => ({ fecha: sale.dayKey || boliviaDayKey(sale.createdAt), motivo: sale.courtesyReason || 'Cortesía',
     origen: displayOrigin(sale.routeId, sale.routeName), responsable: sale.sellerName, monto: courtesyCostBySale[index] ?? 'Costo no registrado' }))
-  courtesyRows.push(...unlinkedCourtesyMovements.map((movement) => ({ fecha: movement.dayKey || toDayKey(movement.createdAt), motivo: 'Cortesía sin venta vinculada', origen: displayOrigin(movement.routeId), responsable: movement.responsibleName || 'Sin responsable', monto: movement.lossCost ?? 'Costo no registrado' })))
+  courtesyRows.push(...unlinkedCourtesyMovements.map((movement) => ({ fecha: movement.dayKey || boliviaDayKey(movement.createdAt), motivo: 'Cortesía sin venta vinculada', origen: displayOrigin(movement.routeId), responsable: movement.responsibleName || 'Sin responsable', monto: movement.lossCost ?? 'Costo no registrado' })))
   const details: OperatingResultDetail[] = [
     ...(pendingQuarantineClaims.length ? [{
       key: 'quarantineDisposition', label: 'Costo histórico en cuarentena pendiente de disposición',
       amount: pendingQuarantineCostBs,
       rows: pendingQuarantineClaims.map((claim) => ({
-        fecha: claim.dayKey || toDayKey(claim.createdAt), producto: claim.productName,
+        fecha: claim.dayKey || boliviaDayKey(claim.createdAt), producto: claim.productName,
         cliente: claim.customerName, estado: 'Pendiente de disposición; no ajusta Resultado',
         costo: typeof claim.returnedCostCents === 'number' ? round2(claim.returnedCostCents / 100) : 'Costo histórico no disponible',
       })),

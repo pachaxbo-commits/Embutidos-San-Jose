@@ -1,3 +1,5 @@
+import { boliviaDayKey } from '../domain/closureQueue'
+import { movementsForSeller } from '../domain/reportMovementScope'
 import { isAuditedPhysicalLoss } from '../domain/physicalLoss'
 import {
   exportExcel,
@@ -217,27 +219,27 @@ export function ReportsView({ session, data }: DistributionViewProps) {
   const sales = useMemo(
     () =>
       data.sales
-        .filter((sale) => !sale.pendingConfirmation && sale.saleKind !== 'courtesy')
+        .filter((sale) => session.dayKeys.includes(sale.dayKey || boliviaDayKey(sale.createdAt)) && !sale.pendingConfirmation && sale.saleKind !== 'courtesy')
         .filter((sale) => !routeFilter || matchesRoute(sale.routeId, routeFilter))
         .filter((sale) => !sellerFilter || sale.sellerUid === sellerFilter),
-    [data.sales, routeFilter, sellerFilter],
+    [data.sales, session.dayKeys, routeFilter, sellerFilter],
   )
   const courtesySales = useMemo(() => data.sales.filter(sale => !sale.pendingConfirmation && sale.saleKind === 'courtesy' && (!routeFilter || matchesRoute(sale.routeId, routeFilter)) && (!sellerFilter || sale.sellerUid === sellerFilter)), [data.sales, routeFilter, sellerFilter])
   const collections = useMemo(
     () =>
       data.collections
-        .filter((row) => !row.pendingConfirmation)
+        .filter((row) => session.dayKeys.includes(row.dayKey || boliviaDayKey(row.createdAt)) && !row.pendingConfirmation)
         .filter((row) => !routeFilter || isCollectionInCustodyRoute(row, routeFilter))
         .filter((row) => !sellerFilter || row.collectedByUid === sellerFilter),
-    [data.collections, routeFilter, sellerFilter],
+    [data.collections, session.dayKeys, routeFilter, sellerFilter],
   )
   const expenses = useMemo(
     () =>
       data.expenses
-        .filter((row) => !row.pendingConfirmation && !row.voided)
+        .filter((row) => session.dayKeys.includes(row.dayKey || boliviaDayKey(row.createdAt)) && !row.pendingConfirmation && !row.voided)
         .filter((row) => !routeFilter || matchesRoute(row.routeId, routeFilter))
         .filter((row) => !sellerFilter || row.registeredByUid === sellerFilter),
-    [data.expenses, routeFilter, sellerFilter],
+    [data.expenses, session.dayKeys, routeFilter, sellerFilter],
   )
   const closures = useMemo(
     () => closuresInPeriod(data.closures, session.dayKeys).filter((row) => !routeFilter || matchesRoute(row.routeId, routeFilter)),
@@ -247,7 +249,7 @@ export function ReportsView({ session, data }: DistributionViewProps) {
   const claims = useMemo(
     () =>
       data.claims
-        .filter((claim) => session.dayKeys.includes(claim.dayKey || toDayKey(claim.createdAt)))
+        .filter((claim) => session.dayKeys.includes(claim.dayKey || boliviaDayKey(claim.createdAt)))
         .filter((claim) => !routeFilter || matchesRoute(cashMovementRouteId(claim), routeFilter))
         .filter(
           (claim) =>
@@ -288,6 +290,9 @@ export function ReportsView({ session, data }: DistributionViewProps) {
     )
   }, [customerPurchasesAgg.clients, customerSearchTerm])
 
+  const scopedMovements = useMemo(() => movementsForSeller(data.movements, data.sales, data.closures, sellerFilter, data.openDispatches),
+    [data.movements, data.sales, data.closures, sellerFilter, data.openDispatches])
+
   const productProfitReport = useMemo(
     () =>
       computeProductProfitReport(
@@ -299,27 +304,18 @@ export function ReportsView({ session, data }: DistributionViewProps) {
         routeFilter,
         sellerFilter,
       ),
-    [sales, claims, expenses, data.movements, session.dayKeys, routeFilter, sellerFilter],
+    [sales, claims, expenses, scopedMovements, session.dayKeys, routeFilter, sellerFilter],
   )
 
   const operatingFinancials = useMemo(() => {
     const { salesBs: revenue, costBs: cost, profitBs: grossMargin, costKnown } = productProfitReport.totals
     const spent = productProfitReport.operationalTotals.spent
 
-    const dispatchOwners = new Map(data.closures.filter(row => row.dispatchId)
-      .map(row => [row.dispatchId, row.distributorUid]))
-    const saleOwners = new Map(data.sales.map(row => [row.id, row.sellerUid]))
-    const losses = data.movements
+    const losses = scopedMovements
       .filter((m) => !m.reversedAt)
-      .filter((m) => session.dayKeys.includes(m.dayKey || toDayKey(m.createdAt)))
+      .filter((m) => session.dayKeys.includes(m.dayKey || boliviaDayKey(m.createdAt)))
       .filter((m) => !routeFilter || matchesRoute(m.routeId, routeFilter))
       .filter((m) => isAuditedPhysicalLoss(m) || (m.type === 'courtesy' && !m.pendingConfirmation))
-      .filter((movement) => {
-        if (!sellerFilter) return true
-        const saleOwner = saleOwners.get(movement.saleId || movement.refId || '')
-        const dispatchOwner = movement.dispatchId ? dispatchOwners.get(movement.dispatchId) : undefined
-        return (saleOwner || dispatchOwner) === sellerFilter
-      })
     const lossCost = round2(losses.reduce((n, l) => n + (l.lossCost || 0), 0))
     const lossCostKnown = losses.every(row => typeof row.lossCost === 'number' && Number.isFinite(row.lossCost))
     const operatingProfit =
@@ -336,7 +332,7 @@ export function ReportsView({ session, data }: DistributionViewProps) {
       losses,
       operatingProfit,
     }
-  }, [productProfitReport, data.movements, data.closures, data.sales, session.dayKeys, routeFilter, sellerFilter])
+  }, [productProfitReport, scopedMovements, session.dayKeys, routeFilter, sellerFilter])
 
   const lossDriverName = (row: DistributionViewProps['data']['movements'][number]) =>
     (row.dispatchId ? data.closures.find(closure => closure.dispatchId === row.dispatchId)?.distributorName : undefined)
@@ -349,7 +345,7 @@ export function ReportsView({ session, data }: DistributionViewProps) {
     (!lossProduct || row.productName === lossProduct) && (!lossType || row.type === lossType) && (!lossDriver || lossDriverName(row) === lossDriver))
   const lossHeaders = ['Fecha', 'Ruta', 'Responsable', 'Producto', 'Tipo', 'Cantidad', 'Unidad', 'Costo unit. (Bs)', 'Valor (Bs)', 'Referencia', 'Motivo']
   const lossRows = matchingLosses.map(row => [
-    row.dayKey || toDayKey(row.createdAt),
+    row.dayKey || boliviaDayKey(row.createdAt),
     data.routes.find(route => route.id === row.routeId)?.name || 'Sin ruta identificada',
     lossDriverName(row),
     row.productName, lossLabels[row.type] || row.type, row.quantity, row.unitType,
@@ -432,7 +428,7 @@ export function ReportsView({ session, data }: DistributionViewProps) {
 
   const periodCollections = useMemo(() => {
     return data.collections.filter((c) => {
-      const day = c.dayKey || toDayKey(c.createdAt)
+      const day = c.dayKey || boliviaDayKey(c.createdAt)
       const inPeriod = session.dayKeys.includes(day)
       const matchRoute = !routeFilter || matchesRoute(c.routeId, routeFilter) || matchesRoute(c.originRouteId, routeFilter)
       const matchSeller = !sellerFilter || c.collectedByUid === sellerFilter

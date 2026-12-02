@@ -181,3 +181,21 @@ const classifiedAdjustments = computeOperatingResult([], [], [], [
   movement({ id: 'actual-loss', type: 'adjustment', centralDelta: -1, lossClassification: 'confirmed_physical_loss', lossCost: 35 }),
 ], ['2026-10-10'])
 equal(classifiedAdjustments.losses, 35, 'solo los ajustes clasificados como pérdida física se deducen')
+
+const newGroups = computeOperatingResult([], [], [
+  expense({ group: 'commercialization', amount: 40 }),
+  expense({ group: 'commercialization', amount: 60 }),
+  expense({ group: 'custom-group', amount: 7 }),
+  expense({ group: 'custom-group', amount: 500, pendingConfirmation: true }),
+], [movement({ type: 'courtesy', lossCost: 500, pendingConfirmation: true })], ['2026-10-10'])
+equal(newGroups.expenseTotals.commercialization, 100, 'incluye primer egreso de comercialización')
+equal(newGroups.expenseTotals['custom-group'], 7, 'incluye primer egreso de grupos nuevos y excluye pendientes')
+equal(newGroups.courtesyCost, 0, 'una cortesía provisional no entra a los resultados')
+equal(newGroups.operatingResult, -107, 'los grupos concilian con el resultado')
+const allocationWithoutCost = { lotId: 'legacy', lotCode: 'legacy', quantity: 10, expiresOn: '', productionCost: undefined as unknown as number }
+const missingHistoricalCost = sale({ lines: [{ ...sale().lines[0], costTotal: undefined, allocations: [allocationWithoutCost] }] })
+equal(computeOperatingResult([missingHistoricalCost], [], [], [], [base.dayKey]).costOfSales, null, 'un costo de lote omitido se mantiene pendiente')
+const boundarySales = sale({ dayKey: undefined, createdAt: '2026-11-01T03:59:59Z' })
+equal(computeOperatingResult([boundarySales], [], [], [], ['2026-10-31']).netSales, 100, 'antes de medianoche en La Paz pertenece al mes anterior')
+equal(computeOperatingResult([boundarySales], [], [], [], ['2026-11-01']).netSales, 0, 'no duplica la venta al cruzar mes')
+equal(computeOperatingResult([{ ...boundarySales, dayKey: '2026-10-30' }], [], [], [], ['2026-10-30']).netSales, 100, 'la fecha efectiva prevalece sobre el registro')
