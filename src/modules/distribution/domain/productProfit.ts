@@ -1,3 +1,4 @@
+import { boliviaDayKey } from './closureQueue.ts'
 import { effectiveExpenseEconomicType } from './expenseReview.ts'
 import { isAuditedPhysicalLoss } from './physicalLoss.ts'
 import type {
@@ -8,7 +9,7 @@ import type {
   DistStockMovement,
   UnitType,
 } from '../types.ts'
-import { matchesRoute, round2, toDayKey } from './engine.ts'
+import { matchesRoute, round2 } from './engine.ts'
 
 export interface ProductProfitLineDetail {
   saleId: string
@@ -138,12 +139,12 @@ export function computeProductProfitReport(
 
       // Obtener costo histórico congelado:
       let costBs: number | null = null
-      if (typeof line.costTotal === 'number') {
+      if (typeof line.costTotal === 'number' && Number.isFinite(line.costTotal)) {
         costBs = round2(line.costTotal)
       } else if (
         Array.isArray(line.allocations) &&
         line.allocations.length > 0 &&
-        line.allocations.every((a) => a.productionCost !== null)
+        line.allocations.every((a) => typeof a.productionCost === 'number' && Number.isFinite(a.productionCost))
       ) {
         costBs = round2(
           line.allocations.reduce((sum, a) => sum + a.quantity * (a.productionCost || 0), 0),
@@ -160,7 +161,7 @@ export function computeProductProfitReport(
       lineDetails.push({
         saleId: sale.id,
         createdAt: sale.createdAt,
-        dayKey: sale.dayKey || toDayKey(sale.createdAt),
+        dayKey: sale.dayKey || boliviaDayKey(sale.createdAt),
         voucherCode: sale.operationId || sale.id.slice(-6).toUpperCase(),
         customerName: sale.customerName || 'Contado',
         sellerName: sale.sellerName || '',
@@ -186,7 +187,7 @@ export function computeProductProfitReport(
     // Anulación de sachet con custodia verificada: la venta ya se excluye por
     // voidedAt. El claim técnico solo conserva la salida de caja del reembolso.
     if (claim.isDerivedSaleVoid) continue
-    const dayKey = claim.dayKey || toDayKey(claim.createdAt)
+    const dayKey = claim.dayKey || boliviaDayKey(claim.createdAt)
     const voucher = `REC-${claim.id.slice(-5).toUpperCase()}`
 
     if (claim.kind === 'return') {
@@ -293,7 +294,7 @@ export function computeProductProfitReport(
   // Nunca se incorpora al acumulado de pérdidas operativas.
   for (const movement of movements) {
     if (movement.type !== 'dispatch_merma_sale' || movement.reversedAt || movement.pendingConfirmation) continue
-    const dayKey = movement.dayKey || toDayKey(movement.createdAt)
+    const dayKey = movement.dayKey || boliviaDayKey(movement.createdAt)
     if (dayKeys.length > 0 && !dayKeys.includes(dayKey)) continue
     if (routeFilter && !matchesRoute(movement.routeId, routeFilter)) continue
     const cost = typeof movement.costOfSales === 'number' && Number.isFinite(movement.costOfSales)
@@ -539,7 +540,7 @@ export function computeProductProfitReport(
     .reduce((n, expense) => n + expense.amount, 0))
   const losses = movements
     .filter((m) => !m.reversedAt)
-    .filter((m) => dayKeys.length === 0 || dayKeys.includes(m.dayKey || toDayKey(m.createdAt)))
+    .filter((m) => dayKeys.length === 0 || dayKeys.includes(m.dayKey || boliviaDayKey(m.createdAt)))
     .filter((m) => !routeFilter || matchesRoute(m.routeId, routeFilter))
     .filter((m) => isAuditedPhysicalLoss(m) || (m.type === 'courtesy' && !m.pendingConfirmation))
   const lossCost = round2(losses.reduce((n, l) => n + (l.lossCost || 0), 0))

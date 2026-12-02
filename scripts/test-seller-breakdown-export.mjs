@@ -76,7 +76,7 @@ try {
   const netFlowRow = cashSheet.rows.find(row => row[0] === 'FLUJO NETO')
   assert.equal(originalReceiptRow?.[1], 10, 'PDF/Excel keeps the original cash receipt separate from net sales')
   assert.equal(refundRow?.[1], -10, 'PDF/Excel records executed refund in the actual movement line')
-  assert.equal(netFlowRow?.[3], 0, 'PDF/Excel same-day net flow is zero, not a fictitious shortage')
+  assert.equal(netFlowRow?.at(-1), 0, 'PDF/Excel same-day net flow is zero, not a fictitious shortage')
   console.log('PASS PDF/Excel cash-flow export: voided original receipt +10, refund -10, net 0')
 } finally {
   await vite.close()

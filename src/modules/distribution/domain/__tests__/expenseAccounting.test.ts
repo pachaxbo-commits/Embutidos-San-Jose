@@ -55,3 +55,16 @@ check(expenseDisbursements([invoice, installment, settlement]).reduce((n, row) =
 check(expenseDisbursements([invoice, { ...invoice, paymentMethod: 'cash', cashPaidAmount: 100, voided: true }]).length === 0, 'anulación excluida')
 check(expenseDisbursements([{ ...invoice, paymentMethod: 'cash', cashPaidAmount: 100 }])[0]?.total === 100, 'compra de contado se paga una sola vez')
 check(expenseDisbursements([{ ...invoice, paymentMethod: 'mixed', cashPaidAmount: 30, transferPaidAmount: 20 }])[0]?.total === 50, 'adelanto mixto conserva desembolso real')
+
+for (let index = 1; index <= 64; index++) {
+  const first = index % 27
+  const second = (index * 19) % (101 - first)
+  const remaining = 100 - first - second
+  const advance = { ...invoice, paymentMethod: 'mixed' as const, cashPaidAmount: first }
+  const partial = { ...installment, amount: second, cashPaidAmount: second }
+  const paid = { ...settlement, amount: remaining, transferPaidAmount: remaining }
+  const voidedPayment = { ...partial, id: 'voided-attempt', voided: true }
+  const journal = [advance, voidedPayment, partial, paid]
+  check(expenseDisbursements(journal).reduce((sum, row) => sum + row.total, 0) === 100, 'secuencia de adelanto, abono anulado y liquidación concilia')
+  check(expenseDisbursements(journal.slice(0, -1)).reduce((sum, row) => sum + row.total, 0) === 100 - remaining, 'saldo del corte concilia con los pagos vigentes')
+}
