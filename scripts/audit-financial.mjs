@@ -35,6 +35,11 @@ const issues = {
   payablesForCrossPeriodReview: payables.filter(row => row.status !== 'voided' && (!purchaseIds.has(row.purchaseExpenseId) || cents(row.paidAmount) !== (paymentCents.get(row.id) ?? 0))).map(row => row.id),
   paymentsWithObligationOutsideSnapshot: payments.filter(row => !row.voided && !obligationIds.has(row.payableId)).map(row => row.id),
   collectionsForCrossPeriodReview: collections.filter(row => !row.pendingConfirmation && (!row.receivableId || !receivableIds.has(row.receivableId))).map(row => row.id),
+  closureArithmeticMismatch: closed.filter(row => row.physicalCashDeclared != null &&
+    cents(row.physicalCashDeclared) - cents(row.expectedCash) !== cents(row.cashDifference)).map(row => row.id),
+  collectionSplitMismatch: collections.filter(row => !row.pendingConfirmation &&
+    cents(row.cashAmount ?? (row.method === 'cash' ? row.amount : 0)) +
+    cents(row.qrAmount ?? (row.method === 'qr' ? row.amount : 0)) !== cents(row.amount)).map(row => row.id),
   closuresWithDeclaredDifference: closed.filter(row => row.physicalCashDeclared != null && cents(row.cashDifference) !== 0).map(row => row.id),
   repeatedOperationIds: {},
 }
@@ -42,7 +47,7 @@ for (const [name, rows] of Object.entries({ sales, collections, expenses })) {
   const byOperation = Map.groupBy(rows.filter(row => row.operationId && !row.voided && !row.voidedAt), row => row.operationId)
   issues.repeatedOperationIds[name] = [...byOperation.values()].filter(group => group.length > 1).map(group => group.map(row => row.id))
 }
-const vite = await createServer({ mode: 'emulator', appType: 'custom', server: { middlewareMode: true } })
+const vite = await createServer({ mode: 'emulator', appType: 'custom', logLevel: 'silent', server: { middlewareMode: true } })
 try {
   const { computeOperatingResult } = await vite.ssrLoadModule('/src/modules/distribution/domain/operatingResult.ts')
   const { reportSheets } = await vite.ssrLoadModule('/src/modules/distribution/data/reportExports.ts')
