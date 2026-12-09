@@ -291,6 +291,81 @@ try {
   assert.equal((await read('distLots', lotDiffOrigin)).quantities.central, 4)
   console.log('PASS Permiso de descarte Almacén vs Administración verificado')
 
+  // 7. Viena Granel 1 rechaza COCTELERA / Agua y permite Clásico
+  const vienaGranel1Id = `${prefix}-gra-viena-1`
+  const vienaClasicoId = `${prefix}-viena-clasico`
+  const vienaCocteleraId = `${prefix}-viena-coctelera`
+  const vienaLotId = `${prefix}-viena-lot`
+  await Promise.all([
+    root.collection('distProducts').doc(vienaGranel1Id).set({
+      id: vienaGranel1Id, restaurantId: 'sanjose', name: 'Salchicha tipo VIENA Granel 1', unitType: 'kg', active: true, productionCost: 24, referencePrice: 30,
+    }),
+    root.collection('distProducts').doc(vienaClasicoId).set({
+      id: vienaClasicoId, restaurantId: 'sanjose', name: 'Sachet Salchicha tipo Viena Clásico 420 gr', unitType: 'package', active: true, productionCost: 12, referencePrice: 16,
+    }),
+    root.collection('distProducts').doc(vienaCocteleraId).set({
+      id: vienaCocteleraId, restaurantId: 'sanjose', name: 'Sachet Salchicha tipo Viena COCTELERA 500 gr', unitType: 'package', active: true, productionCost: 14, referencePrice: 18,
+    }),
+    root.collection('distLots').doc(vienaLotId).set({
+      id: vienaLotId, restaurantId: 'sanjose', productId: vienaGranel1Id, productName: 'Salchicha tipo VIENA Granel 1',
+      unitType: 'kg', lotCode: '121226', manufacturedOn: dDiffMfg, expiresOn: boliviaDate(15), productionCost: 24, quantities: { central: 5 },
+    }),
+    root.collection('distBalances').doc(`central__${vienaGranel1Id}`).set({
+      id: `central__${vienaGranel1Id}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: vienaGranel1Id, unitType: 'kg', quantity: 5,
+    }),
+  ])
+  const rejCoctelera = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-viena-coctelera-rej`,
+    processType: 'bagging',
+    sourceProductId: vienaGranel1Id,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: vienaLotId, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'vc', kind: 'finished', productId: vienaCocteleraId, commercialQuantity: 2, netWeightG: 1000, weightBasis: 'measured_total', lotCode: 'VIENA-C1', manufacturedOn: dDiffMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  }, 'rejected')
+  assert.match(rejCoctelera.error, /variedad/i)
+  const okVienaClasico = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-viena-clasico-ok`,
+    processType: 'bagging',
+    sourceProductId: vienaGranel1Id,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: vienaLotId, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'vok', kind: 'finished', productId: vienaClasicoId, commercialQuantity: 2, netWeightG: 1000, weightBasis: 'measured_total', lotCode: 'VIENA-K1', manufacturedOn: dDiffMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  })
+  assert.equal(okVienaClasico.status, 'confirmed')
+  console.log('PASS Salchicha tipo VIENA Granel 1 restringida a Clásico en backend')
+
+  // 8. Bloqueo de origen ambiguo en backend (mismo código/fechas con costo histórico distinto)
+  const ambiguousLotId = `${prefix}-src-021226-ambig-cost`
+  await root.collection('distLots').doc(ambiguousLotId).set({
+    id: ambiguousLotId, restaurantId: 'sanjose', productId: srcPicanteId, productName: 'Chorizo parrillero CRUDO PICANTE granel',
+    unitType: 'kg', lotCode: '021226', manufacturedOn: dSrcMfg, expiresOn: dSrcExp, productionCost: 42.1, quantities: { central: 2 },
+  })
+  await root.collection('distBalances').doc(`central__${srcPicanteId}`).set({
+    id: `central__${srcPicanteId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: srcPicanteId, unitType: 'kg', quantity: 6,
+  })
+  const rejAmbiguous = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-ambiguous-rej`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: ambiguousLotId, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'am', kind: 'finished', productId: dstPicante1kgId, commercialQuantity: 1, netWeightG: 1000, weightBasis: 'measured_total', lotCode: '031226', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  }, 'rejected')
+  assert.match(rejAmbiguous.error, /procedencia o costo histórico diferente/i)
+  console.log('PASS Continuación con origen ambiguo (costo/procedencia distinta) bloqueada en backend')
+
   console.log('ALL PROCESSING INTEGRITY E2E EMULATOR TESTS PASSED')
 } finally {
   await env.cleanup()

@@ -20,12 +20,13 @@ Regla:
 Evaluado en `evaluateLotContinuation()` (UI y validación previa) y `validateContinuationServer()` (`confirmProcessingBatch` en `functions/operations.cjs`):
 
 1. **Consistencia histórica obligatoria:** Todos los documentos `finished` previos con el mismo `(productId, lotCode)` deben coincidir en `lotCode`, `manufacturedOn`, `expiresOn`, `sourceProductId`, `processType` y `unitType`.
-2. **Validación de origen por subconjunto físico (`selectedOrigins ⊆ historicalOrigins`):**
+2. **Protección contra ambigüedad de origen (`ambiguous_origin`):** Aunque dos documentos internos de materia prima compartan `(productId, lotCode, manufacturedOn, expiresOn)`, el sistema **no** los agrupa ni los continúa automáticamente si difieren en procedencia (`intake`, `processing:<batchId>`, `quarantine_resolved`, `repack`) o en `productionCost` histórico. En esos casos exige revisión explícita de Administración.
+3. **Validación de origen por subconjunto físico (`selectedOrigins ⊆ historicalOrigins`):**
    - La elaboración nueva **no** exige volver a seleccionar lotes históricos que ya se encuentran agotados (`stock = 0`).
    - La elaboración nueva **sí** exige que todo lote fuente seleccionado en la nueva operación pertenezca al conjunto de orígenes físicos registrados para ese lote terminado.
-   - Si existe un nuevo documento interno de inventario correspondiente al mismo lote físico (`phys:...` idéntico), se reconoce automáticamente como compatible.
+   - Si existe un nuevo documento interno de inventario correspondiente al mismo lote físico (`phys:...` idéntico y misma procedencia y costo histórico), se reconoce automáticamente como compatible.
    - Si el usuario selecciona un lote fuente cuyo origen físico no pertenece al historial del lote terminado, la operación se rechaza tanto en el paso 2 de la UI como en el servidor, indicando explícitamente origen esperado vs. seleccionado.
-3. **Trazabilidad independiente por incorporación:** Cada continuación confirmada genera su propio documento `distLots` con sus lotes fuente reales consumidos, cantidades, pesos físicos, costos históricos y fecha `packagedOn` (que puede ser posterior al primer embolsado sin modificar elaboraciones previas). Las fechas `manufacturedOn` y `expiresOn` heredadas del lote terminado permanecen protegidas contra cambios accidentales.
+4. **Trazabilidad independiente por incorporación:** Cada continuación confirmada genera su propio documento `distLots` con sus lotes fuente reales consumidos, cantidades, pesos físicos, costos históricos y fecha `packagedOn` (que puede ser posterior al primer embolsado sin modificar elaboraciones previas). Las fechas `manufacturedOn` y `expiresOn` heredadas del lote terminado permanecen protegidas contra cambios accidentales.
 
 ## 3. Compatibilidad entre materia prima y productos terminados
 
@@ -38,7 +39,7 @@ Evaluado en `evaluateProductCompatibility()` (`src/modules/distribution/domain/p
   - Bloquea `crudo` -> `precocido` o `cocido` en Sacheteado/Porcionado.
   - Bloquea `picante` <-> `normal` dentro de la misma familia.
   - Bloquea `ahumado` <-> `no ahumado` incompatible y línea `ECONÓMICO` <-> estándar.
-  - Bloquea cruces entre familias distintas (`chorizo`, `salchicha`, `mortadela`, `jamón`, `tocino`, `paté`, `costillas`, `enrollado`) o subvariedades (`parrillero` vs `freír/tarateño`, `primavera` vs `jamonada`, `coctelera` vs `para el agua` vs `clásico`), así como SKU no elaborables (`TRANSPORTE - ENVIOS`).
+  - Bloquea cruces entre familias distintas (`chorizo`, `salchicha`, `mortadela`, `jamón`, `tocino`, `paté`, `costillas`, `enrollado`) o subvariedades (`parrillero` vs `freír/tarateño`, `primavera` vs `jamonada`, `coctelera` vs `para el agua` vs `clásico` incluyendo `Salchicha tipo VIENA Granel 1` -> `clásico`), así como SKU no elaborables (`TRANSPORTE - ENVIOS`).
 - **Nota crítica de identificador técnico:** Nunca se inspeccionan tokens del `id` del documento (`sku-chorizo-parrillero-precocido-picante-gra-mwyv7q81` contiene `precocido` en el ID aunque el producto es `Chorizo parrillero CRUDO PICANTE granel`).
 
 ## 4. Matriz del catálogo auditado (`sanjose` al 09/12/2026)

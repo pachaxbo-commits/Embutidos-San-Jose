@@ -75,7 +75,7 @@ export function extractProductCompatibilityAttributes(product: Pick<DistProduct,
   } else if (family === 'salchicha') {
     if (hasWord(norm, /\bcoctelera\b/)) subvariety = 'coctelera'
     else if (hasWord(norm, /\bagua\b/)) subvariety = 'agua'
-    else if (hasWord(norm, /\bclasico|clasica\b/)) subvariety = 'clasico'
+    else if (hasWord(norm, /\b(clasico|clasica|granel 1)\b/)) subvariety = 'clasico'
   }
 
   let thermalState: ProductThermalState | null = cfg?.thermalState || null
