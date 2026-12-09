@@ -1,0 +1,298 @@
+// Regresión transaccional de integridad de elaboraciones (Bloque A + Bloque B) en Firebase Emulator.
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing'
+
+const req = createRequire(new URL('../../functions/package.json', import.meta.url))
+process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8085'
+const { initializeApp } = req('firebase-admin/app')
+const { getFirestore } = req('firebase-admin/firestore')
+const { processCommand } = req('./operations.cjs')
+
+const projectId = 'demo-pachax-audit'
+const adminApp = initializeApp({ projectId }, 'qa-processing-integrity')
+const db = getFirestore(adminApp)
+const root = db.doc('restaurants/sanjose')
+const env = await initializeTestEnvironment({
+  projectId,
+  firestore: { host: '127.0.0.1', port: 8085, rules: fs.readFileSync('firebase/firestore.rules', 'utf8') },
+})
+const prefix = `pi${Date.now().toString(36)}`
+const adminUid = `${prefix}-admin`
+const warehouseUid = `${prefix}-wh`
+
+const boliviaDate = (offsetDays = 0) => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  const date = new Date(`${today}T12:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + offsetDays)
+  return date.toISOString().slice(0, 10)
+}
+
+const dSrcMfg = boliviaDate(-7)
+const dSrcExp = boliviaDate(10)
+const dFirstPkg = boliviaDate(-5)
+const dToday = boliviaDate(0)
+const dFinExp = boliviaDate(25)
+
+const run = async (actor, type, payload, expectedStatus = 'confirmed', operationId = `${prefix}-${Math.random().toString(36).slice(2)}`) => {
+  const ref = root.collection('distOperations').doc(operationId)
+  await ref.set({
+    id: operationId,
+    restaurantId: 'sanjose',
+    createdBy: actor,
+    createdAt: new Date().toISOString(),
+    type,
+    payload,
+    status: 'queued',
+  })
+  await processCommand(db, ref)
+  const doc = (await ref.get()).data()
+  if (expectedStatus) assert.equal(doc.status, expectedStatus, `${type}: ${doc.error || 'estado inesperado'}`)
+  return { ...doc, operationId }
+}
+
+const read = async (col, id) => (await root.collection(col).doc(id).get()).data()
+
+try {
+  await root.collection('members').doc(adminUid).set({ role: 'admin', active: true, displayName: 'QA Admin Integridad' })
+  await root.collection('members').doc(warehouseUid).set({ role: 'warehouse', active: true, warehouseId: 'central', displayName: 'QA Almacén Integridad' })
+
+  // === CASO A SINTETIZADO: dos documentos internos del mismo lote físico 021226 ===
+  const srcPicanteId = `${prefix}-chorizo-crudo-picante-granel`
+  const dstPicante1kgId = `${prefix}-sachet-chorizo-crudo-picante-1kg`
+  const dstPicante500Id = `${prefix}-sachet-chorizo-crudo-picante-500`
+  const dstPrecocidoPicId = `${prefix}-sachet-chorizo-precocido-picante-500`
+  const dstCrudoRegularId = `${prefix}-sachet-chorizo-crudo-regular-1kg`
+  const dstMortadelaId = `${prefix}-sachet-mortadela-primavera`
+
+  await Promise.all([
+    root.collection('distProducts').doc(srcPicanteId).set({
+      id: srcPicanteId, restaurantId: 'sanjose', name: 'Chorizo parrillero CRUDO PICANTE granel', unitType: 'kg', active: true, productionCost: 36.63, referencePrice: 40,
+    }),
+    root.collection('distProducts').doc(dstPicante1kgId).set({
+      id: dstPicante1kgId, restaurantId: 'sanjose', name: 'Sachet Chorizo parrillero criollo CRUDO PICANTE 1kg', unitType: 'package', active: true, productionCost: 40, referencePrice: 50,
+    }),
+    root.collection('distProducts').doc(dstPicante500Id).set({
+      id: dstPicante500Id, restaurantId: 'sanjose', name: 'Sachet Chorizo parrillero criollo CRUDO PICANTE 500 GR', unitType: 'package', active: true, productionCost: 20, referencePrice: 26,
+    }),
+    root.collection('distProducts').doc(dstPrecocidoPicId).set({
+      id: dstPrecocidoPicId, restaurantId: 'sanjose', name: 'Sachet Chorizo parrillero PRECOCIDO ahumado PICANTE 500 gr', unitType: 'package', active: true, productionCost: 22, referencePrice: 30,
+    }),
+    root.collection('distProducts').doc(dstCrudoRegularId).set({
+      id: dstCrudoRegularId, restaurantId: 'sanjose', name: 'Sachet Chorizo parrillero criollo CRUDO 1kg', unitType: 'package', active: true, productionCost: 40, referencePrice: 50,
+    }),
+    root.collection('distProducts').doc(dstMortadelaId).set({
+      id: dstMortadelaId, restaurantId: 'sanjose', name: 'Sachet Mortadela PRIMAVERA', unitType: 'package', active: true, productionCost: 8, referencePrice: 12,
+    }),
+  ])
+
+  const lotDoc1 = `${prefix}-src-021226-doc1`
+  const lotDoc2 = `${prefix}-src-021226-doc2`
+  const lotDiffOrigin = `${prefix}-src-051226`
+
+  await root.collection('distLots').doc(lotDoc1).set({
+    id: lotDoc1, restaurantId: 'sanjose', productId: srcPicanteId, productName: 'Chorizo parrillero CRUDO PICANTE granel',
+    unitType: 'kg', lotCode: '021226', manufacturedOn: dSrcMfg, expiresOn: dSrcExp, productionCost: 36.63, quantities: { central: 22 },
+  })
+  await root.collection('distBalances').doc(`central__${srcPicanteId}`).set({
+    id: `central__${srcPicanteId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: srcPicanteId, unitType: 'kg', quantity: 22,
+  })
+
+  // 1. Primera elaboración consume completamente lotDoc1 (22 kg) creando lote terminado 031226 (15 x 1kg + 12 x 500g + 470g descarte)
+  const batchA1 = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-batch-a1`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dFirstPkg,
+    inputWeightG: 22000,
+    sourceAllocations: [{ lotId: lotDoc1, quantity: 22, measuredNetWeightG: 22000 }],
+    destinations: [
+      { id: 'd1', kind: 'finished', productId: dstPicante1kgId, commercialQuantity: 15, netWeightG: 15300, nominalWeightG: 1000, weightBasis: 'measured_total', lotCode: '031226', manufacturedOn: dSrcMfg, packagedOn: dFirstPkg, expiresOn: dFinExp },
+      { id: 'd2', kind: 'finished', productId: dstPicante500Id, commercialQuantity: 12, netWeightG: 6230, nominalWeightG: 500, weightBasis: 'measured_total', lotCode: '031226', manufacturedOn: dSrcMfg, packagedOn: dFirstPkg, expiresOn: dFinExp },
+      { id: 'd3', kind: 'discard', netWeightG: 470, reason: 'Pedazos verificados' },
+    ],
+  })
+  assert.equal(batchA1.status, 'confirmed')
+  assert.equal((await read('distLots', lotDoc1)).quantities.central, 0)
+
+  // BLOQUE B: Intentar transformar crudo picante -> precocido picante, crudo regular o mortadela rechaza ANTES de tocar inventario
+  await root.collection('distLots').doc(lotDoc2).set({
+    id: lotDoc2, restaurantId: 'sanjose', productId: srcPicanteId, productName: 'Chorizo parrillero CRUDO PICANTE granel',
+    unitType: 'kg', lotCode: '021226', manufacturedOn: dSrcMfg, expiresOn: dSrcExp, productionCost: 36.63, quantities: { central: 8.78 },
+  })
+  await root.collection('distBalances').doc(`central__${srcPicanteId}`).set({
+    id: `central__${srcPicanteId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: srcPicanteId, unitType: 'kg', quantity: 8.78,
+  })
+
+  for (const [label, targetId, regex] of [
+    ['precocido', dstPrecocidoPicId, /precocido.*crudo/i],
+    ['regular', dstCrudoRegularId, /PICANTE.*regular/i],
+    ['otra familia', dstMortadelaId, /familia distinta/i],
+  ]) {
+    const rej = await run(adminUid, 'confirmProcessingBatch', {
+      batchId: `${prefix}-bad-target-${label.replace(/\s+/g, '-')}`,
+      processType: 'bagging',
+      sourceProductId: srcPicanteId,
+      location: 'central',
+      processingDate: dToday,
+      inputWeightG: 8780,
+      sourceAllocations: [{ lotId: lotDoc2, quantity: 8.78, measuredNetWeightG: 8780 }],
+      destinations: [
+        { id: 'f1', kind: 'finished', productId: targetId, commercialQuantity: 9, netWeightG: 8780, weightBasis: 'measured_total', lotCode: '091226', manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+      ],
+    }, 'rejected')
+    assert.match(rej.error, regex, `servidor debe rechazar destino incompatible (${label})`)
+    assert.equal((await read('distLots', lotDoc2)).quantities.central, 8.78, `stock intacto tras rechazo (${label})`)
+  }
+  console.log('PASS Bloque B servidor: crudo->precocido, picante->regular y otra familia rechazados sin modificar stock')
+
+  // 2. Continuar lote terminado 031226 usando nuevo documento interno lotDoc2 (mismo lote físico 021226)
+  // incluso aunque lotDoc1 esté agotado y con otra fecha de embolsado posterior (dToday)
+  const batchA2 = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-batch-a2`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 8780,
+    sourceAllocations: [{ lotId: lotDoc2, quantity: 8.78, measuredNetWeightG: 8780 }],
+    destinations: [
+      { id: 'd1', kind: 'finished', productId: dstPicante1kgId, commercialQuantity: 6, netWeightG: 6150, nominalWeightG: 1000, weightBasis: 'measured_total', lotCode: '031226', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+      { id: 'd2', kind: 'finished', productId: dstPicante500Id, commercialQuantity: 5, netWeightG: 2630, nominalWeightG: 500, weightBasis: 'measured_total', lotCode: '031226', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  })
+  assert.equal(batchA2.status, 'confirmed')
+  assert.equal((await read('distLots', lotDoc2)).quantities.central, 0)
+  assert.equal((await read('distBalances', `central__${dstPicante1kgId}`)).quantity, 21)
+  assert.equal((await read('distBalances', `central__${dstPicante500Id}`)).quantity, 17)
+  console.log('PASS Caso A servidor: continuación de 031226 usando nuevo documento interno del lote físico 021226 confirmada con balance exacto')
+
+  // 3. Origen realmente incompatible rechazado claramente
+  const dDiffMfg = boliviaDate(-3)
+  await root.collection('distLots').doc(lotDiffOrigin).set({
+    id: lotDiffOrigin, restaurantId: 'sanjose', productId: srcPicanteId, productName: 'Chorizo parrillero CRUDO PICANTE granel',
+    unitType: 'kg', lotCode: '051226', manufacturedOn: dDiffMfg, expiresOn: boliviaDate(15), productionCost: 36.63, quantities: { central: 5 },
+  })
+  await root.collection('distBalances').doc(`central__${srcPicanteId}`).set({
+    id: `central__${srcPicanteId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: srcPicanteId, unitType: 'kg', quantity: 5,
+  })
+  const mismatchOp = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-batch-mismatch`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 5000,
+    sourceAllocations: [{ lotId: lotDiffOrigin, quantity: 5, measuredNetWeightG: 5000 }],
+    destinations: [
+      { id: 'd1', kind: 'finished', productId: dstPicante1kgId, commercialQuantity: 5, netWeightG: 5000, weightBasis: 'measured_total', lotCode: '031226', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  }, 'rejected')
+  assert.match(mismatchOp.error, /origen diferente al registrado en 031226/)
+  assert.equal((await read('distLots', lotDiffOrigin)).quantities.central, 5)
+  console.log('PASS Origen incompatible rechazado con mensaje descriptivo sin tocar inventario')
+
+  // 4. Multi-lote (A agotado + B parcial): continuar lote terminado C solo con B
+  const srcA = `${prefix}-src-a`
+  const srcB = `${prefix}-src-b`
+  const dABMfg = boliviaDate(-4)
+  await root.collection('distLots').doc(srcA).set({
+    id: srcA, restaurantId: 'sanjose', productId: srcPicanteId, productName: 'Chorizo parrillero CRUDO PICANTE granel',
+    unitType: 'kg', lotCode: '101226A', manufacturedOn: dABMfg, expiresOn: boliviaDate(20), productionCost: 36.63, quantities: { central: 10 },
+  })
+  await root.collection('distLots').doc(srcB).set({
+    id: srcB, restaurantId: 'sanjose', productId: srcPicanteId, productName: 'Chorizo parrillero CRUDO PICANTE granel',
+    unitType: 'kg', lotCode: '101226B', manufacturedOn: dABMfg, expiresOn: boliviaDate(20), productionCost: 36.63, quantities: { central: 12 },
+  })
+  await root.collection('distBalances').doc(`central__${srcPicanteId}`).set({
+    id: `central__${srcPicanteId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: srcPicanteId, unitType: 'kg', quantity: 27,
+  })
+  await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-subset-init`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: boliviaDate(-2),
+    inputWeightG: 15000,
+    sourceAllocations: [
+      { lotId: srcA, quantity: 10, measuredNetWeightG: 10000 },
+      { lotId: srcB, quantity: 5, measuredNetWeightG: 5000 },
+    ],
+    destinations: [
+      { id: 'c1', kind: 'finished', productId: dstPicante1kgId, commercialQuantity: 15, netWeightG: 15000, weightBasis: 'measured_total', lotCode: 'LOT-C', manufacturedOn: dABMfg, packagedOn: boliviaDate(-2), expiresOn: dFinExp },
+    ],
+  })
+  assert.equal((await read('distLots', srcA)).quantities.central, 0)
+  // Ahora srcA está agotado (0 kg) y srcB tiene 7 kg. Continuar LOT-C usando solo srcB!
+  const subsetCont = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-subset-cont`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 7000,
+    sourceAllocations: [{ lotId: srcB, quantity: 7, measuredNetWeightG: 7000 }],
+    destinations: [
+      { id: 'c1', kind: 'finished', productId: dstPicante1kgId, commercialQuantity: 7, netWeightG: 7000, weightBasis: 'measured_total', lotCode: 'LOT-C', continuePhysicalLot: true, manufacturedOn: dABMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  })
+  assert.equal(subsetCont.status, 'confirmed')
+  assert.equal((await read('distLots', srcB)).quantities.central, 0)
+  console.log('PASS Subconjunto con lote agotado confirmado sin exigir consumo ficticio del lote agotado')
+
+  // 5. Producto nuevo configurado explícitamente con processingConfig
+  const customProduct = `${prefix}-custom-config`
+  await root.collection('distProducts').doc(customProduct).set({
+    id: customProduct, restaurantId: 'sanjose', name: 'Presentación Especial Picante 250g', unitType: 'package', active: true, productionCost: 10, referencePrice: 15,
+    processingConfig: { sourceProductId: srcPicanteId, allowedSourceProductIds: [srcPicanteId], allowedProcessTypes: ['bagging'], thermalState: 'raw', flavorProfile: 'spicy', smoked: false },
+  })
+  const rejectedPortion = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-custom-portion`,
+    processType: 'portioning',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: lotDiffOrigin, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'cu', kind: 'finished', productId: customProduct, commercialQuantity: 4, netWeightG: 1000, weightBasis: 'measured_total', lotCode: 'CUSTOM-1', manufacturedOn: dDiffMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  }, 'rejected')
+  assert.match(rejectedPortion.error, /no está habilitado para Porcionado/)
+  const okBagging = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-custom-bagging`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: lotDiffOrigin, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'cu', kind: 'finished', productId: customProduct, commercialQuantity: 4, netWeightG: 1000, weightBasis: 'measured_total', lotCode: 'CUSTOM-1', manufacturedOn: dDiffMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  })
+  assert.equal(okBagging.status, 'confirmed')
+  console.log('PASS Configuración explícita de producto nuevo en catálogo verificada en backend')
+
+  // 6. Permiso de descarte de Almacén rechazado sin cambiar stock
+  const whDiscard = await run(warehouseUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-wh-discard`,
+    processType: 'bagging',
+    sourceProductId: srcPicanteId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: lotDiffOrigin, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [{ id: 'd', kind: 'discard', netWeightG: 1000, reason: 'Merma física de prueba' }],
+  }, 'rejected')
+  assert.match(whDiscard.error, /descarte real requiere aprobación directa/)
+  assert.equal((await read('distLots', lotDiffOrigin)).quantities.central, 4)
+  console.log('PASS Permiso de descarte Almacén vs Administración verificado')
+
+  console.log('ALL PROCESSING INTEGRITY E2E EMULATOR TESTS PASSED')
+} finally {
+  await env.cleanup()
+  await adminApp.delete()
+}

@@ -7,6 +7,8 @@ import { ChoiceButton, ChoiceModal } from '../../../components/ui/ChoiceModal'
 import { customerHistoryRange, type CustomerHistoryPreset } from '../domain/customerFullHistory'
 import { calculateNominalWeightSummary, isSuspiciousProcessingQuantity, processingOverweightMermaG, reconcileProcessingMass } from '../domain/processingDomain'
 import { decimalInputToScaledInteger, formatKgFromGrams, gramsInput, isEligibleProcessingLot, kgInputToGrams, lotAvailableQuantity, normalizeProcessingUiType } from '../domain/processingUi'
+import { evaluateLotContinuation } from '../domain/processingContinuation'
+import { evaluateProductCompatibility, getCompatibleDestinationProducts } from '../domain/processingCompatibility'
 import { newOperationId, warehouseBalanceId, loadProcessingBatch, loadProcessingBatchPage, getProcessingOperationState, confirmProcessingBatch, type ProcessingBatchPage } from '../data/distributionRepository'
 import { stockAvailability } from '../domain/stockAvailability'
 import type { ProcessingBatch, ProcessingDestinationKind, ProcessingWeightBasis, ConfirmProcessingBatchInput, ProcessingPackagingMaterial, ProcessingCostComponent } from '../domain/processing'
@@ -73,11 +75,11 @@ const ERROR_ANCHORS: Array<[RegExp, string, number]> = [
   [/vencimiento|fecha de embolsado|lote derivado/i, 'expiry-date', 1],
   [/fecha de elaboración|elaboración.*futura/i, 'manufactured-date', 1],
   [/diferencia|no concilia|masa|destinos suman/i, 'summary-metrics', 3],
-  [/kg|kilos|stock disponible|lote .*suficientes|origen/i, 'source-quantity', 0],
+  [/kg|kilos|stock disponible|lote .*suficientes/i, 'source-quantity', 0],
   [/peso neto|peso.*gramos|peso de salida/i, 'net-weight', 1],
   [/cantidad comercial|presentación/i, 'commercial-quantity', 1],
-  [/SKU|producto terminado|producto de destino/i, 'finished-product', 1],
-  [/código de lote|lote derivado/i, 'lot-code', 1],
+  [/SKU|producto terminado|producto de destino|precocido|cocido|crudo|picante|ahumado|familia|ECONÓMICA|elaborable|catálogo/i, 'finished-product', 1],
+  [/código de lote|lote físico|origen histórico|origen diferente|mismo lote físico/i, 'lot-code', 1],
   [/lote.*elegible|lote.*condiciones|vencido|cuarentena/i, 'source-lots', 0],
   [/producto a granel|producto de origen/i, 'source-product', 0],
 ]
@@ -249,28 +251,68 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
     setShowDifferenceAssignment(false)
   }
 
+  const selectedSourceLots = useMemo(() => {
+    const lotById = new Map(data.lots.map(lot => [lot.id, lot]))
+    return draft.sources.map(source => lotById.get(source.lotId)).filter((lot): lot is DistLot => Boolean(lot))
+  }, [data.lots, draft.sources])
+
   const continuation = (destination: DestinationDraft) => {
-    const code = destination.lotCode.trim().toUpperCase()
-    if (destination.kind !== 'finished' || !destination.productId || !code) return null
-    const matches = data.lots.filter(lot => lot.productId === destination.productId && lot.lotCode?.trim().toUpperCase() === code)
-    const lot = matches[0]
-    if (!lot) return null
-    const origins = (item: DistLot) => [...new Set(item.processingSourceLotIds || [])].sort()
-    const originKey = JSON.stringify(origins(lot))
-    const conflict = matches.some(item => item.manufacturedOn !== lot.manufacturedOn || item.expiresOn !== lot.expiresOn
-      || item.lotCode !== lot.lotCode || JSON.stringify(origins(item)) !== originKey)
-    const incompatible = matches.some(item => !item.processingBatchId || item.processingDestinationKind !== 'finished'
-      || item.legacy || item.quarantined || item.processingRepackId || !item.manufacturedOn || !item.expiresOn)
-    const missingOrigin = !origins(lot).length || origins(lot).some(id => !draft.sources.some(source => source.lotId === id))
-    const problem = conflict ? 'Los registros internos del código tienen fechas, identificación u orígenes distintos.'
-      : incompatible ? 'El código pertenece a un registro que no admite continuación.'
-      : missingOrigin ? 'Los lotes fuente seleccionados no incluyen todo el origen registrado del lote físico.' : ''
-    return { lot, matches, problem }
+    const targetProduct = data.products.find(product => product.id === destination.productId)
+    return evaluateLotContinuation({
+      destinationKind: destination.kind,
+      destinationProductId: destination.productId,
+      destinationUnitType: targetProduct?.unitType,
+      destinationLotCode: destination.lotCode,
+      currentBatchId: draft.batchId,
+      sourceProductId: draft.sourceProductId,
+      processType: draft.processType,
+      locationKey,
+      allLots: data.lots,
+      selectedSourceLots,
+    })
   }
 
-  const revealProcessingField = (id: string) => {
-    setStep(1)
-    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: 'center' }))
+  const revealProcessingField = (id: string, formStep = 1) => {
+    setStep(formStep)
+    requestAnimationFrame(() => {
+      const element = document.getElementById(id)
+      element?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      element?.classList.add('ring-4', 'ring-amber-400', 'ring-offset-2')
+      window.setTimeout(() => element?.classList.remove('ring-4', 'ring-amber-400', 'ring-offset-2'), 2400)
+    })
+  }
+
+  const validateStepBeforeAdvance = (currentStep: number): boolean => {
+    if (currentStep === 1) {
+      for (const destination of draft.destinations) {
+        if (destination.kind === 'discard') continue
+        const target = data.products.find(product => product.id === destination.productId && product.active && !product.deleted)
+        if (selectedProduct && target) {
+          const compatibility = evaluateProductCompatibility(selectedProduct, target, draft.processType)
+          if (!compatibility.compatible) {
+            setError(compatibility.reason)
+            return false
+          }
+        }
+        const existing = continuation(destination)
+        if (existing) {
+          if (!existing.compatible || existing.problem) {
+            revealProcessingField(`continuation-${destination.id}`, 1)
+            setError(`${existing.problem} [CONTINUE_LOT:${destination.id}]`)
+            return false
+          }
+          if (!destination.continuePhysicalLot
+            || destination.manufacturedOn !== existing.primaryLot.manufacturedOn
+            || destination.expiresOn !== existing.primaryLot.expiresOn) {
+            revealProcessingField(`continuation-${destination.id}`, 1)
+            setError(`El lote ${existing.primaryLot.lotCode} ya existe. Confirma que esta producción continúa el mismo lote físico y verifica las fechas de etiqueta. [CONTINUE_LOT:${destination.id}]`)
+            return false
+          }
+        }
+      }
+    }
+    setError('')
+    return true
   }
 
   const validateAndBuildPayload = (): ConfirmProcessingBatchInput => {
@@ -297,15 +339,17 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
       const target = data.products.find(product => product.id === destination.productId && product.active && !product.deleted)
       if (!target) throw new Error('Selecciona un SKU de destino existente y activo; no se crean productos automáticamente.')
       if (target.id === selectedProduct.id) throw new Error('El SKU de destino debe ser distinto al producto a granel de origen.')
+      const compatibility = evaluateProductCompatibility(selectedProduct, target, draft.processType)
+      if (!compatibility.compatible) throw new Error(compatibility.reason)
       const quantity = Number(destination.commercialQuantity.replace(',', '.'))
       if (!Number.isFinite(quantity) || quantity <= 0 || (target.unitType !== 'kg' && !Number.isSafeInteger(quantity))) throw new Error(`La cantidad comercial de ${target.name} no es válida para su presentación.`)
       if (target.unitType === 'kg' && Math.abs(quantity * 1000 - Number(destination.netWeightG)) > 0.000001) throw new Error(`Para ${target.name}, los kg comerciales deben coincidir con el peso neto medido.`)
       if (destination.nominalWeightG.trim() && !gramsInput(destination.nominalWeightG)) throw new Error(`El peso nominal informativo de ${target.name} debe ser un entero positivo en gramos.`)
       const existing = continuation(destination)
       if (existing && (existing.problem || !destination.continuePhysicalLot
-        || destination.manufacturedOn !== existing.lot.manufacturedOn || destination.expiresOn !== existing.lot.expiresOn)) {
-        revealProcessingField(`continuation-${destination.id}`)
-        throw new Error(existing.problem || 'Verifica la etiqueta y confirma los datos registrados del lote físico en Producción.')
+        || destination.manufacturedOn !== existing.primaryLot.manufacturedOn || destination.expiresOn !== existing.primaryLot.expiresOn)) {
+        revealProcessingField(`continuation-${destination.id}`, 1)
+        throw new Error(`${existing.problem || 'Verifica la etiqueta y confirma los datos registrados del lote físico en Producción.'} [CONTINUE_LOT:${destination.id}]`)
       }
       if (!destination.lotCode.trim() || !destination.manufacturedOn || !destination.packagedOn || !destination.expiresOn) throw new Error(`Completa código de lote, elaboración, embolsado y vencimiento de ${target.name}.`)
       if (destination.manufacturedOn > today || destination.packagedOn > today || destination.manufacturedOn > destination.packagedOn || destination.expiresOn < destination.packagedOn) throw new Error(`Revisa las fechas del lote derivado de ${target.name}.`)
@@ -458,14 +502,17 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
   }, [sourceProducts, data.lots, locationKey, today])
 
   const destinationProductOptions = useMemo(() => {
-    return destinationsProducts.map(product => ({
+    const compatibleTargets = selectedProduct
+      ? getCompatibleDestinationProducts(selectedProduct, destinationsProducts, draft.processType)
+      : destinationsProducts
+    return compatibleTargets.map(product => ({
       value: product.id,
       label: product.name,
       description: `Categoría: ${product.category || 'General'} · Unidad: ${product.unitType}`,
       trailing: commercialUnitLabel(product.unitType, 1),
       disabled: selectedProduct ? product.id === selectedProduct.id : false,
     }))
-  }, [destinationsProducts, selectedProduct])
+  }, [destinationsProducts, selectedProduct, draft.processType])
 
   return <Screen title="Sacheteado y Embolsado" subtitle="Registra el consumo real, los destinos físicos y el lote derivado. La confirmación y los cambios de stock ocurren únicamente en el servidor.">
     <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -579,7 +626,7 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
           </div>
 
           {message && <div role="status" className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">{message}</div>}
-          {error && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-900"><AlertTriangle className="mt-0.5 shrink-0" size={17} /><span className="min-w-0 flex-1">{error.replace(/\s*\[CONTINUE_LOT:[^\]]+\]/, '')}</span>{error.includes('[CONTINUE_LOT:') ? <button type="button" onClick={() => revealProcessingField('continuation-' + error.split('[CONTINUE_LOT:')[1].split(']')[0])}>Ver campo</button> : getErrorAnchor(error) && <button type="button" className="min-h-10 rounded-lg border border-rose-300 bg-white px-3 text-xs font-extrabold" onClick={() => { const target = getErrorAnchor(error)!; setStep(target.formStep); requestAnimationFrame(() => { const element = document.querySelector<HTMLElement>(`[data-processing-anchor="${target.anchor}"]`); element?.scrollIntoView({ behavior: 'smooth', block: 'center' }); element?.classList.add('ring-4', 'ring-amber-400', 'ring-offset-2'); window.setTimeout(() => element?.classList.remove('ring-4', 'ring-amber-400', 'ring-offset-2'), 2400) }) }}>Ver campo</button>}</div>}
+          {error && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-900"><AlertTriangle className="mt-0.5 shrink-0" size={17} /><span className="min-w-0 flex-1">{error.replace(/\s*\[CONTINUE_LOT:[^\]]+\]/, '')}</span>{error.includes('[CONTINUE_LOT:') ? <button type="button" className="min-h-10 rounded-lg border border-rose-300 bg-white px-3 text-xs font-extrabold" onClick={() => revealProcessingField('continuation-' + error.split('[CONTINUE_LOT:')[1].split(']')[0], 1)}>Ver campo</button> : getErrorAnchor(error) && <button type="button" className="min-h-10 rounded-lg border border-rose-300 bg-white px-3 text-xs font-extrabold" onClick={() => { const target = getErrorAnchor(error)!; setStep(target.formStep); requestAnimationFrame(() => { const element = document.querySelector<HTMLElement>(`[data-processing-anchor="${target.anchor}"]`); element?.scrollIntoView({ behavior: 'smooth', block: 'center' }); element?.classList.add('ring-4', 'ring-amber-400', 'ring-offset-2'); window.setTimeout(() => element?.classList.remove('ring-4', 'ring-amber-400', 'ring-offset-2'), 2400) }) }}>Ver campo</button>}</div>}
           {submitState === 'rejected' && <SecondaryButton onClick={() => { if (window.confirm('¿Reemplazar este borrador rechazado por una elaboración vacía?')) startNewElaboration() }}>Iniciar otra elaboración</SecondaryButton>}
           {submitState === 'unknown' && <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"><b>Resultado pendiente de comprobación.</b> El borrador no se puede editar ni enviar con un ID distinto.<div className="mt-2"><PrimaryButton onClick={() => void checkOperation()}><RefreshCw size={16} />Comprobar estado</PrimaryButton></div></div>}
 
@@ -624,15 +671,26 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">
               <Field label="Destino físico" required><SelectInput data-processing-anchor="destination-kind" value={destination.kind} onChange={event => updateDestination(destination.id, { kind: event.target.value as ProcessingDestinationKind, productId: event.target.value === 'discard' ? '' : destination.productId })}>{Object.entries(labelKind).filter(([key]) => key !== 'other').map(([key, label]) => <option key={key} value={key}>{label}</option>)}</SelectInput></Field>
               {destination.kind !== 'discard' && (
-                <Field label="SKU terminado existente" required hint="La categoría y la unidad son campos distintos. Revise la unidad del SKU; esa unidad es la que se registrará en Inventario.">
-                  <ChoiceButton
-                    dataProcessingAnchor="finished-product"
-                    label={target ? `${target.name} (${commercialUnitLabel(target.unitType, 1)})` : undefined}
-                    description={target ? `Categoría: ${target.category || 'General'} · Unidad: ${target.unitType}` : undefined}
-                    placeholder="Seleccionar SKU de destino…"
-                    onClick={() => setDestinationPickerIndex(index)}
-                  />
-                </Field>
+                <div>
+                  <Field label="SKU terminado existente" required hint="La categoría y la unidad son campos distintos. Revise la unidad del SKU; esa unidad es la que se registrará en Inventario.">
+                    <ChoiceButton
+                      dataProcessingAnchor="finished-product"
+                      label={target ? `${target.name} (${commercialUnitLabel(target.unitType, 1)})` : undefined}
+                      description={target ? `Categoría: ${target.category || 'General'} · Unidad: ${target.unitType}` : undefined}
+                      placeholder="Seleccionar SKU de destino…"
+                      onClick={() => setDestinationPickerIndex(index)}
+                    />
+                  </Field>
+                  {selectedProduct && target && (() => {
+                    const compatibility = evaluateProductCompatibility(selectedProduct, target, draft.processType)
+                    return !compatibility.compatible ? (
+                      <p role="alert" className="mt-2 flex gap-2 rounded-xl border-2 border-rose-400 bg-rose-50 p-3 text-xs font-extrabold text-rose-950">
+                        <AlertTriangle className="shrink-0" size={17} />
+                        <span>{compatibility.reason}</span>
+                      </p>
+                    ) : null
+                  })()}
+                </div>
               )}
               {destination.kind !== 'discard' && <div data-processing-anchor="commercial-quantity">
                 <Field label={`Cantidad comercial ${target ? `(${target.unitType})` : ''}`} required hint={target?.unitType === 'kg' ? 'Debe coincidir exactamente con los gramos netos.' : 'Número de paquetes/unidades que quedarán registrados en Inventario. Ejemplo: si obtiene 99 bolsas de 1 kg, escriba 99. El peso no infiere esta cantidad.'}><NumberInput min="0" step={target?.unitType === 'kg' ? '0.001' : '1'} value={destination.commercialQuantity} onChange={event => updateDestination(destination.id, { commercialQuantity: event.target.value })} placeholder={target?.unitType === 'kg' ? '0,000' : '0'} /></Field>
@@ -642,21 +700,49 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
               <div data-processing-anchor={destination.kind === 'discard' ? 'discard' : 'net-weight'}><Field label="Peso neto real medido (g)" required><NumberInput min="1" step="1" value={destination.netWeightG} onChange={event => updateDestination(destination.id, { netWeightG: event.target.value })} placeholder="Ej. 9000" /></Field><ProcessingContextHelp topic={destination.kind === 'discard' ? 'discard' : 'netWeight'} /></div>
               {destination.kind !== 'discard' && <div data-processing-anchor="nominal-weight"><Field label="Peso nominal (g, informativo)"><NumberInput min="1" step="1" value={destination.nominalWeightG} onChange={event => updateDestination(destination.id, { nominalWeightG: event.target.value })} placeholder="Ej. 250" /></Field><ProcessingContextHelp topic="nominalWeight" /></div>}
               {destination.kind !== 'discard' && <Field label="Código de lote físico" required><TextInput id={`continuation-${destination.id}`} data-processing-anchor="lot-code" maxLength={80} value={destination.lotCode} onChange={event => updateDestination(destination.id, { lotCode: event.target.value, ...(destination.continuePhysicalLot ? { manufacturedOn: today, expiresOn: '' } : {}) })} placeholder="Código de lote" /></Field>}
-              {existing && <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs">
-                <p>El lote {existing.lot.lotCode} ya existe para este producto. Verifica la etiqueta antes de continuar.</p>
-                {existing.matches.map(lot => <p key={lot.id}>Registrado: elaboración {lot.manufacturedOn} · vencimiento {lot.expiresOn}{lot.packagedOn ? ` · embolsado anterior ${lot.packagedOn}` : ''}</p>)}
-                {existing.problem && <p role="alert">{existing.problem} Revisa la etiqueta y el origen o solicita una rectificación autorizada.</p>}
-                {!existing.problem && <label className="mt-2 flex items-start gap-2">
-                  <input type="checkbox" checked={Boolean(destination.continuePhysicalLot)} onChange={event => updateDestination(destination.id,
-                    event.target.checked ? { continuePhysicalLot: true, manufacturedOn: existing.lot.manufacturedOn, expiresOn: existing.lot.expiresOn }
+              {existing && <div id={`continuation-${destination.id}-panel`} className={`sm:col-span-2 rounded-xl border p-3 text-xs space-y-1.5 ${existing.compatible ? 'border-sky-300 bg-sky-50 text-sky-950' : 'border-rose-300 bg-rose-50 text-rose-950'}`}>
+                <p className="font-extrabold">
+                  Lote terminado existente: {target?.name || existing.primaryLot.productName} · Código {existing.primaryLot.lotCode}
+                </p>
+                {existing.matchingLots.map(lot => (
+                  <p key={lot.id}>
+                    Registrado: elaboración <b>{lot.manufacturedOn}</b> · vencimiento <b>{lot.expiresOn}</b>{lot.packagedOn ? ` · embolsado anterior ${lot.packagedOn}` : ''}
+                  </p>
+                ))}
+                {existing.historicalOrigins.length > 0 && (
+                  <div>
+                    <span className="font-bold">Orígenes históricos del lote físico: </span>
+                    <span>
+                      {existing.historicalOrigins.map(origin =>
+                        `${origin.lotCode} (elab. ${origin.manufacturedOn || '—'}, vence ${origin.expiresOn || '—'} · ${origin.exhausted ? 'agotado' : `${origin.availableQuantity.toFixed(3)} kg disp.`})`,
+                      ).join(' · ')}
+                    </span>
+                  </div>
+                )}
+                <div>
+                  <span className="font-bold">Lotes fuente seleccionados actualmente: </span>
+                  <span>
+                    {existing.selectedOrigins.length > 0
+                      ? existing.selectedOrigins.map(origin => `${origin.lotCode} (${origin.availableQuantity.toFixed(3)} kg disp.)`).join(' · ')
+                      : 'Ninguno'}
+                  </span>
+                </div>
+                {existing.problem ? (
+                  <p role="alert" className="font-extrabold text-rose-900">{existing.problem}</p>
+                ) : (
+                  <p className="font-bold text-emerald-900">{existing.summaryMessage}</p>
+                )}
+                {existing.compatible && <label className="mt-2 flex items-start gap-2 font-semibold">
+                  <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[var(--primary)]" checked={Boolean(destination.continuePhysicalLot)} onChange={event => updateDestination(destination.id,
+                    event.target.checked ? { continuePhysicalLot: true, manufacturedOn: existing.primaryLot.manufacturedOn, expiresOn: existing.primaryLot.expiresOn }
                       : { continuePhysicalLot: false, manufacturedOn: today, expiresOn: '' })} />
                   <span>Confirmo que es el mismo lote físico y que la etiqueta coincide con las fechas registradas.</span>
                 </label>}
               </div>}
-              {!existing && error.includes(`[CONTINUE_LOT:${destination.id}]`) && <p role="alert">El servidor encontró este lote. Recarga los datos y revisa su etiqueta antes de continuar.</p>}
-              {destination.kind !== 'discard' && <Field label="Fecha de elaboración" required><TextInput data-processing-anchor="manufactured-date" type="date" max={today} readOnly={Boolean(destination.continuePhysicalLot && existing)} value={destination.manufacturedOn} onChange={event => updateDestination(destination.id, { manufacturedOn: event.target.value })} />{existing && destination.manufacturedOn && destination.manufacturedOn !== existing.lot.manufacturedOn && <span className="block text-xs text-amber-900">Elaboración registrada: {existing.lot.manufacturedOn}. Ingresada: {destination.manufacturedOn}. Coteja la etiqueta antes de confirmar.</span>}</Field>}
+              {!existing && error.includes(`[CONTINUE_LOT:${destination.id}]`) && <p role="alert" className="sm:col-span-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs font-bold text-rose-900">El servidor encontró este lote. Recarga los datos y revisa su etiqueta antes de continuar.</p>}
+              {destination.kind !== 'discard' && <Field label="Fecha de elaboración" required><TextInput data-processing-anchor="manufactured-date" type="date" max={today} readOnly={Boolean(destination.continuePhysicalLot && existing)} value={destination.manufacturedOn} onChange={event => updateDestination(destination.id, { manufacturedOn: event.target.value })} />{existing && destination.manufacturedOn && destination.manufacturedOn !== existing.primaryLot.manufacturedOn && <span className="block text-xs text-amber-900">Elaboración registrada: {existing.primaryLot.manufacturedOn}. Ingresada: {destination.manufacturedOn}. Coteja la etiqueta antes de confirmar.</span>}</Field>}
               {destination.kind !== 'discard' && <Field label="Fecha de embolsado" required><TextInput data-processing-anchor="packaged-date" type="date" max={today} value={destination.packagedOn} onChange={event => updateDestination(destination.id, { packagedOn: event.target.value })} /></Field>}
-              {destination.kind !== 'discard' && <div data-processing-anchor="expiry-date"><Field label="Vencimiento" required hint="San José define el vencimiento de la presentación terminada; puede ser posterior al lote de granel, pero no anterior al embolsado."><TextInput type="date" readOnly={Boolean(destination.continuePhysicalLot && existing)} value={destination.expiresOn} onChange={event => updateDestination(destination.id, { expiresOn: event.target.value })} />{existing && destination.expiresOn && destination.expiresOn !== existing.lot.expiresOn && <span className="block text-xs text-amber-900">Vencimiento registrada: {existing.lot.expiresOn}. Ingresada: {destination.expiresOn}. Coteja la etiqueta antes de confirmar.</span>}</Field><ProcessingContextHelp topic="expiry" /></div>}
+              {destination.kind !== 'discard' && <div data-processing-anchor="expiry-date"><Field label="Vencimiento" required hint="San José define el vencimiento de la presentación terminada; puede ser posterior al lote de granel, pero no anterior al embolsado."><TextInput type="date" readOnly={Boolean(destination.continuePhysicalLot && existing)} value={destination.expiresOn} onChange={event => updateDestination(destination.id, { expiresOn: event.target.value })} />{existing && destination.expiresOn && destination.expiresOn !== existing.primaryLot.expiresOn && <span className="block text-xs text-amber-900">Vencimiento registrado: {existing.primaryLot.expiresOn}. Ingresado: {destination.expiresOn}. Coteja la etiqueta antes de confirmar.</span>}</Field><ProcessingContextHelp topic="expiry" /></div>}
               {target && target.unitType !== 'kg' && <div data-processing-anchor="weight-basis"><Field label="Base del peso real" required><SelectInput value={destination.weightBasis} onChange={event => updateDestination(destination.id, { weightBasis: event.target.value as ProcessingWeightBasis })}><option value="measured_total">Peso total medido</option><option value="documented_average">Promedio documentado</option></SelectInput></Field><ProcessingContextHelp topic="weightBasis" /></div>}
               {destination.kind === 'finished' && (() => {
                 const summary = calculateNominalWeightSummary(Number(destination.commercialQuantity.replace(',', '.')), gramsInput(destination.nominalWeightG) || 0, gramsInput(destination.netWeightG) || 0)
@@ -741,7 +827,7 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
          <div className="grid gap-2 sm:grid-cols-2"><SecondaryButton full onClick={() => setStep(2)}><ChevronLeft size={16} />Volver</SecondaryButton><div data-processing-anchor="confirm"><PrimaryButton full disabled={Boolean(massError) || (quantityWarnings.length > 0 && !(session.role === 'admin' && (draft.weightExceptionReason || '').trim().length >= 12)) || warehouseNeedsAdmin || submitState === 'sending' || submitState === 'unknown'} onClick={() => void submit()}>{submitState === 'sending' ? 'Esperando servidor…' : <><ShieldCheck size={16} />Confirmar elaboración</>}</PrimaryButton>{quantityWarnings.length > 0 && <p className="mt-2 text-xs font-extrabold text-rose-800">Corrige la cantidad comercial antes de confirmar.</p>}</div></div>
       </div>}
 
-      {step < 3 && <div className="grid grid-cols-2 gap-2"><SecondaryButton full disabled={step === 0} onClick={() => setStep(value => Math.max(0, value - 1))}><ChevronLeft size={16} />Anterior</SecondaryButton><PrimaryButton full onClick={() => setStep(value => Math.min(3, value + 1))}>Continuar<ChevronRight size={16} /></PrimaryButton></div>}
+      {step < 3 && <div className="grid grid-cols-2 gap-2"><SecondaryButton full disabled={step === 0} onClick={() => setStep(value => Math.max(0, value - 1))}><ChevronLeft size={16} />Anterior</SecondaryButton><PrimaryButton full onClick={() => { if (validateStepBeforeAdvance(step)) setStep(value => Math.min(3, value + 1)) }}>Continuar<ChevronRight size={16} /></PrimaryButton></div>}
       <Modal isOpen={showDifferenceAssignment} onClose={() => setShowDifferenceAssignment(false)} title="Asignar diferencia física" subtitle={`Quedan ${formatGrams(massDifferenceG)} g por asignar. Elige solo lo que ocurrió realmente.`}>
         <div className="grid gap-2">
           {([['discard', 'Descarte físico real'], ['review_hold', 'Inmovilizado para revisión'], ['repack_pending', 'Pendiente de reenvasado'], ['courtesy', 'Reservado para cortesía']] as Array<[ProcessingDestinationKind, string]>).map(([kind, label]) => <button key={kind} type="button" onClick={() => assignMassDifference(kind)} className="min-h-12 rounded-xl border border-slate-200 px-3 text-left text-sm font-extrabold text-slate-800 hover:border-sky-400 hover:bg-sky-50">{label} · {formatGrams(massDifferenceG)} g</button>)}
@@ -778,7 +864,7 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
         }
       }}
       searchable
-      emptyLabel="No hay SKU activos disponibles"
+      emptyLabel={selectedProduct ? `No hay SKU compatibles configurados para ${selectedProduct.name}` : 'No hay SKU activos disponibles'}
     />
   </Screen>
 }
