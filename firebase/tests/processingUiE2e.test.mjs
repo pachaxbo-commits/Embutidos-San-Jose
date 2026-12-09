@@ -387,7 +387,7 @@ try {
   await page.getByLabel(/Cantidad comercial/).fill('1')
   await page.getByLabel('Peso neto real medido (g)').first().fill('99000')
   await page.getByLabel('Peso nominal (g, informativo)').fill('1000')
-  await page.getByLabel('Lote nuevo').fill('QA-CANTIDAD-99')
+  await page.getByLabel('Código de lote físico').fill('QA-CANTIDAD-99')
   await page.locator('[data-processing-anchor="expiry-date"] input[type="date"]').fill('2026-12-31')
   assert.equal(await page.getByText('Inventario que se creará: 1 paquete', { exact: true }).count(), 1, 'la categoría Otros no cambia la unidad package del SKU')
   const quantityWarningText = 'Registraste 1 paquete de 1.000 g, pero el peso neto real total es 99.000 g.'

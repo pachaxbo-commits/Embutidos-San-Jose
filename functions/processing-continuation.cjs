@@ -19,6 +19,30 @@ function physicalSourceLotKey(lot) {
   return `id:${lot.id}`;
 }
 
+function lotProvenanceSignature(lot) {
+  if (!lot) return '';
+  if (lot.quarantined) return `quarantined:${lot.id}`;
+  if (lot.legacy) return `legacy:${lot.id}`;
+  if (lot.derivedReturn) return `derived_return:${lot.id}`;
+  if (lot.processingRepackId) return `repack:${lot.processingRepackId}`;
+  if (lot.quarantineResolution) return `quarantine_resolved:${lot.quarantineResolution}`;
+  if (lot.processingBatchId) return `processing:${lot.processingBatchId}`;
+  return 'intake';
+}
+
+function lotHistoricalCostKey(lot) {
+  if (!lot || lot.productionCost === null || lot.productionCost === undefined || !Number.isFinite(Number(lot.productionCost))) {
+    return 'cost:null';
+  }
+  return `cost:${Math.round(Number(lot.productionCost) * 10000)}`;
+}
+
+function hasAmbiguousProvenanceOrCost(lots) {
+  if (!Array.isArray(lots) || lots.length <= 1) return false;
+  const signatures = new Set(lots.map(lot => `${lotProvenanceSignature(lot)}|${lotHistoricalCostKey(lot)}`));
+  return signatures.size > 1;
+}
+
 function formatOriginLabel(lot, fallbackId) {
   if (!lot) return String(fallbackId || '');
   const code = String(lot.lotCode || fallbackId || '').trim();
@@ -97,6 +121,8 @@ function validateContinuationServer({
   const historicalOriginKeys = new Set();
   const historicalLabels = [];
   const seenHistoricalLabels = new Set();
+  const historicalIdSet = new Set();
+  const historicalDocsByPhysKey = new Map();
 
   for (const previous of sameCodeLots) {
     const prevIds = (Array.isArray(previous.processingSourceLotIds) && previous.processingSourceLotIds.length > 0)
@@ -106,9 +132,15 @@ function validateContinuationServer({
       return { ok: false, error: 'Los registros históricos de este lote carecen de lotes fuente trazables. Se requiere revisión de Administración.' };
     }
     for (const srcId of prevIds) {
+      historicalIdSet.add(srcId);
       const lotDoc = sourceLotsById.get(srcId);
       const key = lotDoc ? physicalSourceLotKey(lotDoc) : `id:${srcId}`;
       historicalOriginKeys.add(key);
+      if (lotDoc && key.startsWith('phys:')) {
+        const list = historicalDocsByPhysKey.get(key) || [];
+        list.push(lotDoc);
+        historicalDocsByPhysKey.set(key, list);
+      }
       if (!seenHistoricalLabels.has(key)) {
         seenHistoricalLabels.add(key);
         const alloc = Array.isArray(previous.processingSourceAllocations)
@@ -136,6 +168,31 @@ function validateContinuationServer({
       ok: false,
       error: `El lote fuente seleccionado (${unexpected.join(', ')}) pertenece a un origen diferente al registrado en ${primary.lotCode} (origen histórico: ${historicalLabels.join(', ')}). Revisa la etiqueta o utiliza un nuevo código de lote terminado.`,
     };
+  }
+
+  const allSourceLotsList = [...sourceLotsById.values()];
+  for (const [physKey, histDocs] of historicalDocsByPhysKey.entries()) {
+    if (hasAmbiguousProvenanceOrCost(histDocs)) {
+      return {
+        ok: false,
+        error: `Los registros del origen ${formatOriginLabel(histDocs[0], physKey)} comparten código y fechas pero tienen procedencia o costo histórico diferente. Se requiere revisión de Administración antes de continuar el lote ${primary.lotCode}.`,
+      };
+    }
+  }
+  for (const selLot of selectedSourceLots) {
+    const key = physicalSourceLotKey(selLot);
+    if (!key.startsWith('phys:')) continue;
+    const histDocs = historicalDocsByPhysKey.get(key) || [];
+    const selectedSameKey = selectedSourceLots.filter(item => physicalSourceLotKey(item) === key);
+    const candidateDocs = !historicalIdSet.has(selLot.id)
+      ? allSourceLotsList.filter(item => physicalSourceLotKey(item) === key)
+      : [...histDocs, ...selectedSameKey];
+    if (hasAmbiguousProvenanceOrCost(candidateDocs)) {
+      return {
+        ok: false,
+        error: `Los registros del origen ${formatOriginLabel(selLot, selLot.id)} comparten código y fechas pero tienen procedencia o costo histórico diferente. Se requiere revisión de Administración antes de continuar el lote ${primary.lotCode}.`,
+      };
+    }
   }
 
   if (!destination.continuePhysicalLot) {

@@ -261,7 +261,67 @@ assert.deepEqual(compatibleList.map(p => p.id), [sachetCrudoPicante1kg.id, futur
 const suggested = suggestSourceProductForFinished(sachetCrudoPicante1kg, [chorizoCrudoPicanteGranel])
 assert.equal(suggested[0]?.id, chorizoCrudoPicanteGranel.id)
 
-// 6. Recuperación de borrador antiguo
+// 6. Viena Granel 1 restringida a Clásico (no Coctelera ni Para el Agua)
+const vienaGranel1 = makeProduct({ id: 'gra-viena', name: 'Salchicha tipo VIENA Granel 1', unitType: 'kg' })
+const vienaClasico320 = makeProduct({ id: 'vac-viena-clasico-10u-12cm', name: 'Sachet Salchicha tipo VIENA clásico 320 gr. Aprox', unitType: 'package' })
+const vienaClasico420 = makeProduct({ id: 'sku-sachet-salchicha-tipo-viena-clasico-420--mxesldnf', name: 'Sachet Salchicha tipo Viena Clásico 420 gr', unitType: 'package' })
+const vienaCoctelera = makeProduct({ id: 'vac-viena-coctelera-500', name: 'Sachet Salchicha tipo Viena COCTELERA 500 gr', unitType: 'package' })
+const vienaAgua280 = makeProduct({ id: 'vac-viena-agua-10u-12cm', name: 'Sachet Salchicha tipo Viena para el agua PEQUEÑO (280 gr aprox.)', unitType: 'package' })
+const compatibleViena = getCompatibleDestinationProducts(vienaGranel1, [vienaGranel1, vienaClasico320, vienaClasico420, vienaCoctelera, vienaAgua280], 'bagging')
+assert.deepEqual(compatibleViena.map(p => p.id), [vienaClasico320.id, vienaClasico420.id], 'Viena Granel 1 solo permite presentaciones clásicas')
+assert.equal(evaluateProductCompatibility(vienaGranel1, vienaCoctelera, 'bagging').compatible, false)
+assert.equal(evaluateProductCompatibility(vienaGranel1, vienaAgua280, 'bagging').compatible, false)
+
+// 7. Bloqueo de origen ambiguo: mismo código y fechas pero distinta procedencia o costo histórico
+const picanteSrcDocDifferentCost = makeLot({
+  id: 'intake_different_cost',
+  productId: picanteSrcDoc1.productId,
+  lotCode: '021226',
+  manufacturedOn: '2026-12-02',
+  expiresOn: '2026-12-12',
+  productionCost: 41.5,
+  quantities: { central: 5 },
+})
+const evalAmbiguousCost = evaluateLotContinuation({
+  destinationKind: 'finished',
+  destinationProductId: picanteFinished031226.productId,
+  destinationUnitType: 'package',
+  destinationLotCode: '031226',
+  sourceProductId: picanteSrcDoc1.productId,
+  processType: 'bagging',
+  locationKey: 'central',
+  allLots: [picanteSrcDoc1, picanteSrcDocDifferentCost, picanteFinished031226],
+  selectedSourceLots: [picanteSrcDocDifferentCost],
+})
+assert.equal(evalAmbiguousCost?.compatible, false)
+assert.equal(evalAmbiguousCost?.status, 'ambiguous_origin')
+assert.match(evalAmbiguousCost?.problem || '', /procedencia o costo histórico diferente/i)
+
+const picanteSrcDocQuarantine = makeLot({
+  id: 'quarantine_release_021226',
+  productId: picanteSrcDoc1.productId,
+  lotCode: '021226',
+  manufacturedOn: '2026-12-02',
+  expiresOn: '2026-12-12',
+  productionCost: 36.63,
+  quarantineResolution: 'released_new_lot',
+  quantities: { central: 3 },
+})
+const evalAmbiguousProv = evaluateLotContinuation({
+  destinationKind: 'finished',
+  destinationProductId: picanteFinished031226.productId,
+  destinationUnitType: 'package',
+  destinationLotCode: '031226',
+  sourceProductId: picanteSrcDoc1.productId,
+  processType: 'bagging',
+  locationKey: 'central',
+  allLots: [picanteSrcDoc1, picanteSrcDocQuarantine, picanteFinished031226],
+  selectedSourceLots: [picanteSrcDocQuarantine],
+})
+assert.equal(evalAmbiguousProv?.compatible, false)
+assert.equal(evalAmbiguousProv?.status, 'ambiguous_origin')
+
+// 8. Recuperación de borrador antiguo
 assert.equal(normalizeProcessingUiType('repackaging'), 'bagging')
 
-console.log('processingIntegrity: identidad física, continuación, subconjuntos, compatibilidad y bloqueos PASS')
+console.log('processingIntegrity: identidad física, continuación, subconjuntos, ambigüedad, compatibilidad y bloqueos PASS')

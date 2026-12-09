@@ -5,6 +5,7 @@ export type ContinuationStatus =
   | 'compatible'
   | 'needs_sources'
   | 'origin_mismatch'
+  | 'ambiguous_origin'
   | 'historical_conflict'
   | 'incompatible_lot'
 
@@ -81,6 +82,29 @@ function formatOriginLabel(origin: Pick<PhysicalOriginGroup, 'lotCode' | 'manufa
     .filter(Boolean)
     .join(', ')
   return dates ? `${origin.lotCode} (${dates})` : origin.lotCode
+}
+
+function lotProvenanceSignature(lot: DistLot): string {
+  if (lot.quarantined) return `quarantined:${lot.id}`
+  if (lot.legacy) return `legacy:${lot.id}`
+  if ((lot as DistLot & { derivedReturn?: unknown }).derivedReturn) return `derived_return:${lot.id}`
+  if (lot.processingRepackId) return `repack:${lot.processingRepackId}`
+  if (lot.quarantineResolution) return `quarantine_resolved:${lot.quarantineResolution}`
+  if (lot.processingBatchId) return `processing:${lot.processingBatchId}`
+  return 'intake'
+}
+
+function lotHistoricalCostKey(lot: DistLot): string {
+  if (lot.productionCost === null || lot.productionCost === undefined || !Number.isFinite(Number(lot.productionCost))) {
+    return 'cost:null'
+  }
+  return `cost:${Math.round(Number(lot.productionCost) * 10000)}`
+}
+
+function hasAmbiguousProvenanceOrCost(lots: DistLot[]): boolean {
+  if (lots.length <= 1) return false
+  const signatures = new Set(lots.map(lot => `${lotProvenanceSignature(lot)}|${lotHistoricalCostKey(lot)}`))
+  return signatures.size > 1
 }
 
 function buildOriginGroups(
@@ -312,6 +336,46 @@ export function evaluateLotContinuation(params: {
       primaryLot,
       matchingLots,
       status: 'origin_mismatch',
+      compatible: false,
+      problem: msg,
+      summaryMessage: msg,
+      historicalOrigins,
+      selectedOrigins,
+      missingHistoricalOrigins,
+      unexpectedSelectedOrigins,
+    }
+  }
+
+  const ambiguousOrigins = new Set<string>()
+  for (const origin of historicalOrigins) {
+    if (!origin.physicalKey.startsWith('phys:')) continue
+    const histDocs = rawHistoricalRefs
+      .map(ref => ref.lot)
+      .filter((lot): lot is DistLot => Boolean(lot && physicalSourceLotKey(lot) === origin.physicalKey))
+    if (hasAmbiguousProvenanceOrCost(histDocs)) {
+      ambiguousOrigins.add(formatOriginLabel(origin))
+    }
+  }
+  for (const selLot of params.selectedSourceLots) {
+    const selKey = physicalSourceLotKey(selLot)
+    if (!selKey.startsWith('phys:')) continue
+    const histDocs = rawHistoricalRefs
+      .map(ref => ref.lot)
+      .filter((lot): lot is DistLot => Boolean(lot && physicalSourceLotKey(lot) === selKey))
+    const selectedSameKey = params.selectedSourceLots.filter(lot => physicalSourceLotKey(lot) === selKey)
+    const candidateDocs = !rawHistoricalIdSet.has(selLot.id)
+      ? params.allLots.filter(lot => physicalSourceLotKey(lot) === selKey)
+      : [...histDocs, ...selectedSameKey]
+    if (hasAmbiguousProvenanceOrCost(candidateDocs)) {
+      ambiguousOrigins.add(`${selLot.lotCode} (elab. ${selLot.manufacturedOn}, vence ${selLot.expiresOn})`)
+    }
+  }
+  if (ambiguousOrigins.size > 0) {
+    const msg = `Los registros del origen ${[...ambiguousOrigins].join(', ')} comparten código y fechas pero tienen procedencia o costo histórico diferente. Se requiere revisión de Administración antes de continuar el lote ${primaryLot.lotCode}.`
+    return {
+      primaryLot,
+      matchingLots,
+      status: 'ambiguous_origin',
       compatible: false,
       problem: msg,
       summaryMessage: msg,
