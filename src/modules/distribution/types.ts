@@ -81,12 +81,30 @@ export interface DistProduct {
   approximateWeightKg?: number
   /** Peso neto documentado por paquete, expresado en kg. */
   documentedPackageWeightKg?: number
+  processingConfig?: ProductProcessingConfig
   commercialUnitRectifications?: Array<{ id: string; batchId: string; lotId: string; destinationId: string; fromUnitType: UnitType; toUnitType: UnitType; fromQuantity: number; toQuantity: number; netWeightG: number; nominalWeightG: number; createdAt: string; createdBy: string; reason: string }>
   active: boolean
   sortOrder: number
   restaurantId: string
   createdAt: string
   updatedAt?: string
+}
+
+export type ProductThermalState = 'raw' | 'precooked' | 'cooked' | 'cured_smoked' | 'other'
+export type ProductFlavorProfile = 'regular' | 'spicy' | 'other'
+export type ProcessingFlowType = 'bagging' | 'portioning'
+
+export interface ProductProcessingConfig {
+  /** SKU a granel principal desde el que puede producirse este SKU terminado. */
+  sourceProductId?: string
+  /** Lista opcional de SKU a granel autorizados si admite más de un origen equivalente. */
+  allowedSourceProductIds?: string[]
+  /** Tipos de proceso permitidos (Sacheteado/Embolsado y/o Porcionado). */
+  allowedProcessTypes?: ProcessingFlowType[]
+  family?: string
+  thermalState?: ProductThermalState
+  flavorProfile?: ProductFlavorProfile
+  smoked?: boolean
 }
 
 /** Shared operational ordering for dispatch product preparation. */

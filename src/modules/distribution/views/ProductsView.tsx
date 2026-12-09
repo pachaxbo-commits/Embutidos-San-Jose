@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { ImagePlus, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { Modal } from '../../../components/ui/Modal'
-import { Field, NumberInput, Segmented, TextInput } from '../../../components/ui/Form'
+import { Field, NumberInput, Segmented, SelectInput, TextInput } from '../../../components/ui/Form'
 import { EmptyBlock, Screen } from '../../../components/ui/Screen'
 import { round2 } from '../domain/engine'
 import { unitForCategory } from '../domain/productUnits'
@@ -9,9 +9,10 @@ import { changeProductUnit, deleteProduct, saveProduct, saveRoute } from '../dat
 import { prepareProductPhoto } from '../data/productPhoto'
 import { SAN_JOSE_PRODUCTS, SAN_JOSE_ROUTES } from '../seed/sanJoseSeed'
 import { getProductPresentation } from '../domain/productPresentation'
+import { suggestSourceProductForFinished } from '../domain/processingCompatibility'
 import { PrimaryButton, SecondaryButton, formatBs, formatQty } from './shared'
 import type { DistributionViewProps } from './DistributionApp'
-import type { DistProduct, UnitType } from '../types'
+import type { DistProduct, ProcessingFlowType, ProductFlavorProfile, ProductProcessingConfig, ProductThermalState, UnitType } from '../types'
 
 /**
  * Catalogo de SKU. Cada producto declara su unidad real (kg, unidad o paquete)
@@ -38,6 +39,17 @@ export function ProductsView({ data }: DistributionViewProps) {
   const [deleteMode, setDeleteMode] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<DistProduct | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [sourceProductId, setSourceProductId] = useState('')
+  const [allowedProcessTypes, setAllowedProcessTypes] = useState<ProcessingFlowType[]>([])
+  const [thermalState, setThermalState] = useState<ProductThermalState | ''>('')
+  const [flavorProfile, setFlavorProfile] = useState<ProductFlavorProfile | ''>('')
+  const [smokedConfig, setSmokedConfig] = useState<'auto' | 'yes' | 'no'>('auto')
+  const [suggestionHint, setSuggestionHint] = useState<string>('')
+
+  const bulkProducts = useMemo(
+    () => data.products.filter(product => product.unitType === 'kg' && product.active !== false && !product.deleted && product.id !== editing?.id),
+    [data.products, editing?.id],
+  )
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
@@ -60,6 +72,12 @@ export function ProductsView({ data }: DistributionViewProps) {
     setCost('0'); setMinimum('0')
     setPhotoDataUrl('')
     setActive(true)
+    setSourceProductId('')
+    setAllowedProcessTypes([])
+    setThermalState('')
+    setFlavorProfile('')
+    setSmokedConfig('auto')
+    setSuggestionHint('')
     setError(null)
     setIsOpen(true)
   }
@@ -76,6 +94,12 @@ export function ProductsView({ data }: DistributionViewProps) {
     setWeight(product.approximateWeightKg ? String(product.approximateWeightKg) : '')
     setDocumentedPackageWeight(product.documentedPackageWeightKg ? String(product.documentedPackageWeightKg) : '')
     setActive(product.active !== false)
+    setSourceProductId(product.processingConfig?.sourceProductId || '')
+    setAllowedProcessTypes(product.processingConfig?.allowedProcessTypes || [])
+    setThermalState(product.processingConfig?.thermalState || '')
+    setFlavorProfile(product.processingConfig?.flavorProfile || '')
+    setSmokedConfig(product.processingConfig?.smoked === true ? 'yes' : product.processingConfig?.smoked === false ? 'no' : 'auto')
+    setSuggestionHint('')
     setError(null)
     setIsOpen(true)
   }
@@ -107,6 +131,15 @@ export function ProductsView({ data }: DistributionViewProps) {
     try {
     if (editing && unitType !== editing.unitType) await changeProductUnit(editing.id, unitType)
     const cleanPresentation = presentation.trim()
+    const nextProcessingConfig: ProductProcessingConfig | undefined = unitType !== 'kg' && (
+      sourceProductId.trim() || allowedProcessTypes.length > 0 || thermalState || flavorProfile || smokedConfig !== 'auto'
+    ) ? {
+      ...(sourceProductId.trim() ? { sourceProductId: sourceProductId.trim(), allowedSourceProductIds: [sourceProductId.trim()] } : {}),
+      ...(allowedProcessTypes.length > 0 ? { allowedProcessTypes } : {}),
+      ...(thermalState ? { thermalState } : {}),
+      ...(flavorProfile ? { flavorProfile } : {}),
+      ...(smokedConfig === 'yes' ? { smoked: true } : smokedConfig === 'no' ? { smoked: false } : {}),
+    } : undefined
     await saveProduct({
       id,
       name: name.trim(),
@@ -119,6 +152,7 @@ export function ProductsView({ data }: DistributionViewProps) {
       productionCost: round2(Number(cost)), minimumStock: round2(Number(minimum)),
       approximateWeightKg: weight ? round2(Number(weight)) : undefined,
       documentedPackageWeightKg: unitType === 'package' && documentedPackageWeight ? Math.round((Number(documentedPackageWeight) + Number.EPSILON) * 1000) / 1000 : undefined,
+      processingConfig: nextProcessingConfig,
       active,
       sortOrder: editing?.sortOrder ?? data.products.length,
       createdAt: editing?.createdAt,
@@ -265,6 +299,102 @@ export function ProductsView({ data }: DistributionViewProps) {
             </Field>
           )}
           {unitType === 'package' && <Field label="Peso neto documentado por sachet (kg)" hint="Solo si está respaldado por el empaque o ficha del producto. Se guarda en futuras ventas; los registros anteriores conservan su peso aproximado o no disponible."><NumberInput value={documentedPackageWeight} min={0} step={0.001} onChange={event => setDocumentedPackageWeight(event.target.value)} /></Field>}
+          {unitType !== 'kg' && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-extrabold text-slate-900">Compatibilidad de elaboración (Sacheteado / Porcionado)</p>
+                  <p className="text-[11px] text-slate-500">Define desde qué producto a granel puede elaborarse este SKU y en qué flujos está autorizado.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const candidate: DistProduct = {
+                      id: editing?.id || 'draft-sku',
+                      name: name.trim(),
+                      category,
+                      unitType,
+                      referencePrice: 0,
+                      active,
+                      sortOrder: 0,
+                      restaurantId: 'sanjose',
+                      createdAt: '',
+                      processingConfig: {
+                        ...(thermalState ? { thermalState } : {}),
+                        ...(flavorProfile ? { flavorProfile } : {}),
+                        ...(smokedConfig === 'yes' ? { smoked: true } : smokedConfig === 'no' ? { smoked: false } : {}),
+                      },
+                    }
+                    const matches = suggestSourceProductForFinished(candidate, data.products)
+                    if (matches.length === 1) {
+                      setSourceProductId(matches[0].id)
+                      setSuggestionHint(`Sugerencia aplicada: ${matches[0].name}. Verifica antes de guardar.`)
+                    } else if (matches.length > 1) {
+                      setSourceProductId(matches[0].id)
+                      setSuggestionHint(`Múltiples posibles orígenes (${matches.map(m => m.name).join(', ')}). Revisa cuál corresponde antes de guardar.`)
+                    } else {
+                      setSuggestionHint('No se encontró un producto a granel inequívoco por similitud. Selecciona el origen manualmente.')
+                    }
+                  }}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 text-[11px] font-extrabold text-slate-700 hover:bg-slate-100"
+                >
+                  <Sparkles size={13} /> Sugerir origen
+                </button>
+              </div>
+              {suggestionHint && <p className="text-[11px] font-semibold text-sky-900 bg-sky-50 border border-sky-200 rounded-xl px-2.5 py-1.5">{suggestionHint}</p>}
+              <Field label="Producto a granel de origen autorizado">
+                <SelectInput value={sourceProductId} onChange={event => { setSourceProductId(event.target.value); setSuggestionHint('') }}>
+                  <option value="">Sin origen fijo (validar familia/condición automática)</option>
+                  {bulkProducts.map(bulk => (
+                    <option key={bulk.id} value={bulk.id}>{bulk.name}</option>
+                  ))}
+                </SelectInput>
+              </Field>
+              <div>
+                <p className="mb-1 text-xs font-bold text-slate-700">Procesos permitidos (opcional; vacío = ambos si son compatibles)</p>
+                <div className="flex flex-wrap gap-3 text-xs font-semibold text-slate-700">
+                  {([['bagging', 'Sacheteado y embolsado'], ['portioning', 'Porcionado']] as const).map(([flowKey, flowLabel]) => (
+                    <label key={flowKey} className="flex min-h-9 items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={allowedProcessTypes.includes(flowKey)}
+                        onChange={event => setAllowedProcessTypes(prev => event.target.checked ? [...new Set([...prev, flowKey])] : prev.filter(item => item !== flowKey))}
+                        className="h-4 w-4"
+                      />
+                      {flowLabel}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <Field label="Estado térmico">
+                  <SelectInput value={thermalState} onChange={event => setThermalState(event.target.value as ProductThermalState | '')}>
+                    <option value="">Automático</option>
+                    <option value="raw">Crudo</option>
+                    <option value="precooked">Precocido</option>
+                    <option value="cooked">Cocido</option>
+                    <option value="cured_smoked">Curado / Ahumado</option>
+                    <option value="other">Otro</option>
+                  </SelectInput>
+                </Field>
+                <Field label="Sabor">
+                  <SelectInput value={flavorProfile} onChange={event => setFlavorProfile(event.target.value as ProductFlavorProfile | '')}>
+                    <option value="">Automático</option>
+                    <option value="regular">Normal</option>
+                    <option value="spicy">Picante</option>
+                    <option value="other">Otro</option>
+                  </SelectInput>
+                </Field>
+                <Field label="Ahumado">
+                  <SelectInput value={smokedConfig} onChange={event => setSmokedConfig(event.target.value as 'auto' | 'yes' | 'no')}>
+                    <option value="auto">Automático</option>
+                    <option value="yes">Sí, ahumado</option>
+                    <option value="no">No ahumado</option>
+                  </SelectInput>
+                </Field>
+              </div>
+            </div>
+          )}
           <label className="flex min-h-[44px] items-center gap-2 text-xs font-bold text-slate-700">
             <input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} className="h-5 w-5" />
             Producto activo

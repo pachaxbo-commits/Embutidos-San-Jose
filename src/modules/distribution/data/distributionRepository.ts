@@ -1394,6 +1394,7 @@ export async function saveProduct(product: Omit<DistProduct, 'restaurantId' | 'c
       ...product,
       approximateWeightKg: product.approximateWeightKg === undefined ? deleteField() : product.approximateWeightKg,
       documentedPackageWeightKg: product.documentedPackageWeightKg === undefined ? deleteField() : product.documentedPackageWeightKg,
+      processingConfig: product.processingConfig === undefined ? deleteField() : product.processingConfig,
       referencePrice: round2(product.referencePrice),
       restaurantId: context.restaurantId,
       createdAt: product.createdAt ?? now,

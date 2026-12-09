@@ -4,6 +4,8 @@ const { createHash } = require('node:crypto');
 const expensePresetRegistry = require("./expense-presets.json");
 const origins = require('./origin-traceability.cjs');
 const { activeQualityAuthorization, verifyProcessingEvidence, verifyProcessingEvidenceObject, isProcessingRepackEmulator } = require('./processing-security.cjs');
+const { validateContinuationServer } = require('./processing-continuation.cjs');
+const { evaluateProductCompatibility } = require('./processing-compatibility.cjs');
 const expenseCategoryDefaults = expensePresetRegistry.defaults;
 const retiredIndirectCommercializationCategoryIds = new Set(["indirect-7", "indirect-8", "indirect-9"]);
 const expenseBuiltinGroups = {
@@ -5784,6 +5786,8 @@ handlers.confirmProcessingBatch = async (o, p) => {
     const productId = safeId(raw.productId);
     check(productId !== sourceProduct.id, 'El producto terminado debe ser un SKU previamente configurado y distinto del SKU a granel de origen.');
     const target = await o.product(productId);
+    const compatibility = evaluateProductCompatibility(sourceProduct, target, p.processType);
+    check(compatibility.compatible, compatibility.reason);
     check(!raw.commercialUnit || raw.commercialUnit === target.unitType, `La unidad comercial de ${target.name} cambió; actualiza la elaboración.`);
     const commercialQuantity = Number(raw.commercialQuantity);
     check(Number.isFinite(commercialQuantity) && commercialQuantity > 0 && (target.unitType === 'kg' ? Number.isSafeInteger(netWeightG) && Math.abs(commercialQuantity * 1000 - netWeightG) < 0.000001 : Number.isSafeInteger(commercialQuantity)), `La cantidad comercial de ${target.name} no corresponde a su presentación.`);
@@ -5912,22 +5916,38 @@ handlers.confirmProcessingBatch = async (o, p) => {
       check(!sameCode.some(lot => lot.manufacturedOn === destination.manufacturedOn), `Ya existe el lote ${destination.lotCode} para ${target.name}.`);
     } else if (sameCode.length || destination.continuePhysicalLot) {
       check(sameCode.length > 0, 'El lote que intentas continuar ya no existe. Revisa el código.');
-      const originIds = [...new Set(destinationSourceAllocations[index].map(row => row.sourceLotId))].sort();
+      const sourceLotsById = new Map(sourceEntry.lots.map(item => [item.id, item]));
+      const previousBatchesById = new Map();
       for (const previous of sameCode) {
-        check(previous.processingBatchId && previous.processingBatchId !== batchId && previous.processingDestinationKind === 'finished'
-          && !previous.derivedReturn && !previous.processingRepackId && !previous.legacy && !previous.quarantined
-          && previous.unitType === target.unitType, 'El código pertenece a un lote que no es compatible con una continuación de sacheteado.');
-        const previousBatch = await o.read('distProcessingBatches', previous.processingBatchId);
-        check(previousBatch?.processType === p.processType && previousBatch.sourceProductId === sourceProduct.id,
-          'El tipo de elaboración o el producto de origen no coincide con el lote físico existente.');
-        check(previous.lotCode === sameCode[0].lotCode, 'El código tiene variantes históricas. Revisa la identificación antes de continuar.');
-        check(previous.manufacturedOn === destination.manufacturedOn, `La fecha de elaboración no coincide con el lote físico existente. Lote ${previous.lotCode}: registrada ${previous.manufacturedOn}; ingresada ${destination.manufacturedOn}. Verifica la etiqueta. [CONTINUE_LOT:${destination.id}]`);
-        check(previous.expiresOn === destination.expiresOn, `El vencimiento no coincide con el lote físico existente. Lote ${previous.lotCode}: registrado ${previous.expiresOn}; ingresado ${destination.expiresOn}. Verifica la etiqueta. [CONTINUE_LOT:${destination.id}]`);
-        const previousOriginIds = [...new Set(previous.processingSourceLotIds || [])].sort();
-        check(originIds.length > 0 && JSON.stringify(previousOriginIds) === JSON.stringify(originIds), 'Los lotes fuente no coinciden con el origen del lote físico existente.');
+        if (previous.processingBatchId && !previousBatchesById.has(previous.processingBatchId)) {
+          previousBatchesById.set(previous.processingBatchId, await o.read('distProcessingBatches', previous.processingBatchId));
+        }
+        const prevSrcIds = (Array.isArray(previous.processingSourceLotIds) && previous.processingSourceLotIds.length > 0)
+          ? previous.processingSourceLotIds
+          : (Array.isArray(previous.processingSourceAllocations) ? previous.processingSourceAllocations.map(a => a.sourceLotId).filter(Boolean) : []);
+        for (const prevSrcId of prevSrcIds) {
+          if (!sourceLotsById.has(prevSrcId)) {
+            const loadedSource = await o.read('distLots', prevSrcId);
+            if (loadedSource) sourceLotsById.set(prevSrcId, loadedSource);
+          }
+        }
       }
-      check(destination.continuePhysicalLot, `El código ya existe. Confirma que esta producción continúa el mismo lote físico. [CONTINUE_LOT:${destination.id}]`);
-      destination.lotCode = sameCode[0].lotCode;
+      const selectedSourceLots = destinationSourceAllocations[index]
+        .map(row => sourceLotsById.get(row.sourceLotId))
+        .filter(Boolean);
+      const continuationCheck = validateContinuationServer({
+        sameCodeLots: sameCode,
+        sourceLotsById,
+        selectedSourceLots,
+        destination,
+        targetProduct: target,
+        sourceProduct,
+        processType: p.processType,
+        currentBatchId: batchId,
+        previousBatchesById,
+      });
+      check(continuationCheck.ok, continuationCheck.error);
+      destination.lotCode = continuationCheck.canonicalLotCode;
     }
     check(!await o.read('distLots', lotId), `El identificador de lote derivado ${lotId} ya existe.`);
     const unitCost = costCents === null ? null : roundAt((costCents / 100) / destination.commercialQuantity, 6);

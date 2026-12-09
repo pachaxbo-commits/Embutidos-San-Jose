@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 
 const tests = [
   'expense-accounting', 'expense-supplier-lines', 'expense-review', 'merma-report',
+  'processing-integrity', 'processing-domain', 'processing-ui', 'processing-reports',
   'credits-and-expenses', 'asof-credits', 'collection-receipts', 'collection-provisional',
   'distribution', 'closure-regression', 'closure-queue', 'dispatch-sale-scope',
   'dispatch-merma-settlement', 'return-waste', 'operating-result', 'product-profit',
