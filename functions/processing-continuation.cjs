@@ -1,3 +1,28 @@
+const PRIMARY_PROCESSING_TYPES = new Set(['bagging', 'portioning']);
+
+const PROCESS_TYPE_LABELS = {
+  bagging: 'Sacheteado y embolsado',
+  portioning: 'Porcionado',
+  repackaging: 'Reenvasado',
+};
+
+function formatProcessTypeLabel(processType) {
+  const key = String(processType || '').trim();
+  return PROCESS_TYPE_LABELS[key] || key || 'Desconocido';
+}
+
+/**
+ * Sacheteado/embolsado y porcionado transforman materia prima a granel en presentaciones
+ * terminadas compatibles entre sí para continuar un mismo lote físico; solo reenvasado es incompatible.
+ */
+function isCompatiblePrimaryProcessType(prevType, nextType) {
+  const prev = String(prevType || '').trim();
+  const next = String(nextType || '').trim();
+  if (!prev || !next) return false;
+  if (prev === next) return PRIMARY_PROCESSING_TYPES.has(prev);
+  return PRIMARY_PROCESSING_TYPES.has(prev) && PRIMARY_PROCESSING_TYPES.has(next);
+}
+
 function normalizeLotCode(code) {
   return String(code || '').trim().toUpperCase();
 }
@@ -91,8 +116,24 @@ function validateContinuationServer({
     }
 
     const previousBatch = previousBatchesById.get(previous.processingBatchId);
-    if (!previousBatch || previousBatch.processType !== processType || previousBatch.sourceProductId !== sourceProduct.id) {
-      return { ok: false, error: 'El tipo de elaboración o el producto de origen no coincide con el lote físico existente.' };
+    if (!previousBatch) {
+      return {
+        ok: false,
+        error: `No se encontró la elaboración original del lote físico existente ${primary.lotCode}. Se requiere revisión de Administración. [CONTINUE_LOT:${destination.id}]`,
+      };
+    }
+    if (previousBatch.sourceProductId !== sourceProduct.id) {
+      const expectedName = previousBatch.sourceProductName || previousBatch.sourceProductId;
+      return {
+        ok: false,
+        error: `El producto de origen no coincide con el lote físico existente ${primary.lotCode} (registrado: ${expectedName}; seleccionado: ${sourceProduct.name || sourceProduct.id}). [CONTINUE_LOT:${destination.id}]`,
+      };
+    }
+    if (!isCompatiblePrimaryProcessType(previousBatch.processType, processType)) {
+      return {
+        ok: false,
+        error: `El tipo de elaboración (${formatProcessTypeLabel(processType)}) no es compatible con el lote físico existente ${primary.lotCode}, registrado como ${formatProcessTypeLabel(previousBatch.processType)}. [CONTINUE_LOT:${destination.id}]`,
+      };
     }
 
     if (previous.lotCode !== primary.lotCode) {
@@ -208,5 +249,7 @@ function validateContinuationServer({
 module.exports = {
   normalizeLotCode,
   physicalSourceLotKey,
+  isCompatiblePrimaryProcessType,
+  formatProcessTypeLabel,
   validateContinuationServer,
 };

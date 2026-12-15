@@ -51,6 +51,8 @@ const BATCH_DATE_PRESETS: Array<{ id: BatchHistoryPreset; label: string }> = [
   { id: 'custom', label: 'Personalizado' },
 ]
 const DRAFT_PREFIX = 'sanjose_processing_draft_v1'
+const CONTINUATION_RESET_RE = /Confirma que esta producción continúa|fecha de elaboración no coincide|vencimiento no coincide|origen diferente|procedencia o costo histórico diferente/i
+const sourceLotIdsSignature = (sources: SourceRow[]) => [...new Set(sources.map(row => row.lotId))].sort().join('|')
 const randomId = (prefix: string) => newOperationId(prefix).replace(/[^A-Za-z0-9_-]/g, '_')
 const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const freshDestination = (today: string): DestinationDraft => ({ id: randomId('destination'), kind: 'finished', productId: '', commercialQuantity: '', netWeightG: '', nominalWeightG: '', lotCode: '', manufacturedOn: today, packagedOn: today, expiresOn: '', weightBasis: 'measured_total', reason: '', qualityConfirmed: false, qualityReason: '' })
@@ -82,6 +84,7 @@ const ERROR_ANCHORS: Array<[RegExp, string, number]> = [
   [/código de lote|lote físico|origen histórico|origen diferente|mismo lote físico/i, 'lot-code', 1],
   [/lote.*elegible|lote.*condiciones|vencido|cuarentena/i, 'source-lots', 0],
   [/producto a granel|producto de origen/i, 'source-product', 0],
+  [/tipo de elaboración/i, 'process-type', 0],
 ]
 function getErrorAnchor(message: string): { anchor: string; formStep: number } | null {
   const match = ERROR_ANCHORS.find(([pattern]) => pattern.test(message))
@@ -125,6 +128,8 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
   const [historyHasMore, setHistoryHasMore] = useState(false)
   const [walkthroughOpen, setWalkthroughOpen] = useState(false)
   const [showDifferenceAssignment, setShowDifferenceAssignment] = useState(false)
+  const [previousBatchesById, setPreviousBatchesById] = useState<Record<string, ProcessingBatch | null | undefined>>({})
+  const inFlightBatchIdsRef = useRef<Set<string>>(new Set())
   const submitLock = useRef(false)
   const location = session.role === 'admin' ? draft.location : fixedLocation
   const locationKey = location === 'central' ? 'central' : `warehouse__${location}`
@@ -177,6 +182,50 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
     return computed.from && computed.to ? { from: computed.from, to: computed.to } : null
   }, [historyPreset, customHistoryRange])
 
+  const referencedBatchIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const destination of draft.destinations) {
+      if (destination.kind !== 'finished' || !destination.productId) continue
+      const normalizedCode = destination.lotCode.trim().toUpperCase()
+      if (!normalizedCode) continue
+      for (const lot of data.lots) {
+        if (lot.productId === destination.productId && lot.lotCode.trim().toUpperCase() === normalizedCode && lot.processingBatchId) {
+          ids.add(lot.processingBatchId)
+        }
+      }
+    }
+    return [...ids]
+  }, [draft.destinations, data.lots])
+
+  useEffect(() => {
+    const missing = referencedBatchIds.filter(id => !(id in previousBatchesById) && !inFlightBatchIdsRef.current.has(id))
+    if (missing.length === 0) return
+    let active = true
+    for (const id of missing) inFlightBatchIdsRef.current.add(id)
+    void Promise.all(
+      missing.map(async id => {
+        try {
+          const batch = await loadProcessingBatch(id)
+          return [id, batch ?? null] as const
+        } catch {
+          return null
+        } finally {
+          inFlightBatchIdsRef.current.delete(id)
+        }
+      }),
+    ).then(results => {
+      if (!active) return
+      const valid = results.filter((entry): entry is readonly [string, ProcessingBatch | null] => entry !== null)
+      if (valid.length === 0) return
+      setPreviousBatchesById(current => {
+        const next = { ...current }
+        for (const [id, batch] of valid) next[id] = batch
+        return next
+      })
+    })
+    return () => { active = false }
+  }, [referencedBatchIds, previousBatchesById])
+
   useEffect(() => {
     persistDraft(session.uid, draft)
   }, [draft, session.uid])
@@ -217,12 +266,12 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
   }, [processingBatchTarget, onProcessingBatchTargetHandled])
 
 
-  const editDraft = (update: (current: Draft) => Draft) => {
+  const editDraft = (update: (current: Draft) => Draft, notice?: string) => {
     if (submitLock.current || submitState === 'unknown' || submitState === 'sending') return
-    setError(''); setMessage('')
+    setError(''); setMessage(notice || '')
     setDraft(current => {
       const next = update(current)
-      if (next.sources !== current.sources) {
+      if (sourceLotIdsSignature(next.sources) !== sourceLotIdsSignature(current.sources)) {
         next.destinations = next.destinations.map(item => ({ ...item, continuePhysicalLot: false }))
       }
       return next
@@ -241,9 +290,62 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
     setError('')
     setStep(0)
   }
-  const addSource = (lot: DistLot) => editDraft(current => current.sources.some(source => source.lotId === lot.id) ? current : ({ ...current, sources: [...current.sources, { lotId: lot.id, quantityKg: '' }] }))
-  const removeSource = (lotId: string) => editDraft(current => ({ ...current, sources: current.sources.filter(source => source.lotId !== lotId) }))
-  const updateDestination = (destinationId: string, patch: Partial<DestinationDraft>) => editDraft(current => ({ ...current, destinations: current.destinations.map(item => item.id === destinationId ? { ...item, continuePhysicalLot: ['productId', 'lotCode', 'kind', 'manufacturedOn', 'expiresOn'].some(key => key in patch) ? false : item.continuePhysicalLot, ...patch } : item) }))
+  const addSource = (lot: DistLot) => {
+    const alreadyAdded = draft.sources.some(source => source.lotId === lot.id)
+    if (alreadyAdded) return
+    const hadConfirmed = draft.destinations.some(item => Boolean(item.continuePhysicalLot))
+    editDraft(
+      current => current.sources.some(source => source.lotId === lot.id) ? current : ({ ...current, sources: [...current.sources, { lotId: lot.id, quantityKg: '' }] }),
+      hadConfirmed ? 'Se agregó un lote de origen. Revisa y confirma nuevamente la continuación del lote físico en el Paso 2.' : undefined,
+    )
+  }
+  const removeSource = (lotId: string) => {
+    const hadConfirmed = draft.sources.some(source => source.lotId === lotId) && draft.destinations.some(item => Boolean(item.continuePhysicalLot))
+    editDraft(
+      current => ({ ...current, sources: current.sources.filter(source => source.lotId !== lotId) }),
+      hadConfirmed ? 'Se retiró un lote de origen. Revisa y confirma nuevamente la continuación del lote físico en el Paso 2.' : undefined,
+    )
+  }
+  const IDENTITY_PATCH_KEYS: Array<keyof DestinationDraft> = ['productId', 'lotCode', 'kind', 'manufacturedOn', 'expiresOn']
+  const updateDestination = (destinationId: string, patch: Partial<DestinationDraft>) => {
+    const touchesIdentity = IDENTITY_PATCH_KEYS.some(key => key in patch) && patch.continuePhysicalLot !== true
+    const targetItem = draft.destinations.find(item => item.id === destinationId)
+    const clearedNotice = touchesIdentity && !('continuePhysicalLot' in patch) && targetItem?.continuePhysicalLot
+      ? 'Se modificó el producto, código o fecha del destino; vuelve a confirmar la continuación del lote físico si corresponde.'
+      : undefined
+    editDraft(
+      current => ({
+        ...current,
+        destinations: current.destinations.map(item =>
+          item.id === destinationId
+            ? { ...item, continuePhysicalLot: touchesIdentity ? false : item.continuePhysicalLot, ...patch }
+            : item,
+        ),
+      }),
+      clearedNotice,
+    )
+  }
+  const handleProcessTypeChange = (nextProcessType: Draft['processType']) => {
+    const lostCompatibility = selectedProduct
+      ? draft.destinations.some(item => {
+          if (item.kind === 'discard' || !item.continuePhysicalLot || !item.productId) return false
+          const target = data.products.find(product => product.id === item.productId && product.active && !product.deleted)
+          return Boolean(target && !evaluateProductCompatibility(selectedProduct, target, nextProcessType).compatible)
+        })
+      : false
+    editDraft(current => ({
+      ...current,
+      processType: nextProcessType,
+      destinations: current.destinations.map(item => {
+        if (!item.continuePhysicalLot || item.kind === 'discard' || !item.productId || !selectedProduct) return item
+        const target = data.products.find(product => product.id === item.productId && product.active && !product.deleted)
+        if (target && !evaluateProductCompatibility(selectedProduct, target, nextProcessType).compatible) {
+          return { ...item, continuePhysicalLot: false }
+        }
+        return item
+      }),
+    }), lostCompatibility ? 'El nuevo tipo de elaboración requiere volver a revisar la compatibilidad y confirmación del destino.' : undefined)
+  }
   const assignMassDifference = (kind: ProcessingDestinationKind) => {
     if (!(massDifferenceG > 0)) return
     const destination = { ...freshDestination(today), kind, netWeightG: String(massDifferenceG), productId: '', commercialQuantity: '', reason: '' }
@@ -265,10 +367,12 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
       destinationLotCode: destination.lotCode,
       currentBatchId: draft.batchId,
       sourceProductId: draft.sourceProductId,
+      sourceProductName: selectedProduct?.name,
       processType: draft.processType,
       locationKey,
       allLots: data.lots,
       selectedSourceLots,
+      previousBatchesById,
     })
   }
 
@@ -323,7 +427,7 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
     const sourceLotRows = draft.sources.map(row => eligibleLots.find(lot => lot.id === row.lotId))
     if (sourceLotRows.some(lot => !lot)) throw new Error('Un lote ya no cumple las condiciones; actualiza la pantalla y revisa el origen.')
     const allocationTotalG = draft.sources.reduce((sum, row) => sum + (kgInputToGrams(row.quantityKg) || 0), 0)
-    if (stock && allocationTotalG > Math.round(stock.available * 1000)) throw new Error(`El stock disponible del servidor puede ser menor. Disponible ahora: ${stock.available.toFixed(3)} kg.`)
+    if (currentBalance && stock && allocationTotalG > Math.round(stock.available * 1000)) throw new Error(`El stock disponible del servidor puede ser menor. Disponible ahora: ${stock.available.toFixed(3)} kg.`)
     for (const row of draft.sources) {
       const lot = eligibleLots.find(item => item.id === row.lotId)!
       if ((kgInputToGrams(row.quantityKg) || 0) > Math.round(lotAvailableQuantity(lot, locationKey) * 1000)) throw new Error(`El lote ${lot.lotCode} no tiene suficientes kg disponibles.`)
@@ -346,10 +450,19 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
       if (target.unitType === 'kg' && Math.abs(quantity * 1000 - Number(destination.netWeightG)) > 0.000001) throw new Error(`Para ${target.name}, los kg comerciales deben coincidir con el peso neto medido.`)
       if (destination.nominalWeightG.trim() && !gramsInput(destination.nominalWeightG)) throw new Error(`El peso nominal informativo de ${target.name} debe ser un entero positivo en gramos.`)
       const existing = continuation(destination)
-      if (existing && (existing.problem || !destination.continuePhysicalLot
-        || destination.manufacturedOn !== existing.primaryLot.manufacturedOn || destination.expiresOn !== existing.primaryLot.expiresOn)) {
-        revealProcessingField(`continuation-${destination.id}`, 1)
-        throw new Error(`${existing.problem || 'Verifica la etiqueta y confirma los datos registrados del lote físico en Producción.'} [CONTINUE_LOT:${destination.id}]`)
+      if (existing) {
+        if (existing.problem) {
+          revealProcessingField(`continuation-${destination.id}`, 1)
+          throw new Error(`${existing.problem} [CONTINUE_LOT:${destination.id}]`)
+        }
+        if (destination.manufacturedOn !== existing.primaryLot.manufacturedOn || destination.expiresOn !== existing.primaryLot.expiresOn) {
+          revealProcessingField(`continuation-${destination.id}`, 1)
+          throw new Error(`La etiqueta del lote físico ${existing.primaryLot.lotCode} (${target.name}) tiene fechas diferentes a las registradas (${existing.primaryLot.manufacturedOn} / vence ${existing.primaryLot.expiresOn}). Verifica o confirma la etiqueta en el Paso 2. [CONTINUE_LOT:${destination.id}]`)
+        }
+        if (!destination.continuePhysicalLot) {
+          revealProcessingField(`continuation-${destination.id}`, 1)
+          throw new Error(`Falta confirmar la continuación del lote físico ${existing.primaryLot.lotCode} (${target.name}). Marca la casilla de confirmación en el Paso 2. [CONTINUE_LOT:${destination.id}]`)
+        }
       }
       if (!destination.lotCode.trim() || !destination.manufacturedOn || !destination.packagedOn || !destination.expiresOn) throw new Error(`Completa código de lote, elaboración, embolsado y vencimiento de ${target.name}.`)
       if (destination.manufacturedOn > today || destination.packagedOn > today || destination.manufacturedOn > destination.packagedOn || destination.expiresOn < destination.packagedOn) throw new Error(`Revisa las fechas del lote derivado de ${target.name}.`)
@@ -419,11 +532,16 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
     setError('')
     void loadProcessingBatchPage(session.role === 'warehouse' ? locationKey : undefined, null, 20, historyDateRange).then(page => setHistory(page.rows)).catch(() => undefined)
   }
-  const recoverRejected = () => {
+  const recoverRejected = (errorMessage?: string) => {
+    const resetTargetId = errorMessage && CONTINUATION_RESET_RE.test(errorMessage)
+      ? (errorMessage.match(/\[CONTINUE_LOT:([^\]]+)\]/)?.[1] || null)
+      : null
     setDraft(current => ({
       ...current, operationPending: false, operationId: randomId('processing_operation'),
       batchId: randomId('processing_batch'),
-      destinations: current.destinations.map(item => ({ ...item, continuePhysicalLot: false })),
+      destinations: resetTargetId
+        ? current.destinations.map(item => item.id === resetTargetId ? { ...item, continuePhysicalLot: false } : item)
+        : current.destinations,
     }))
     setSubmitState('rejected')
   }
@@ -440,8 +558,10 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
         return
       }
       if (state.status === 'rejected') {
-        recoverRejected()
-        setMessage('El intento anterior fue rechazado. Conservamos el borrador para que revises sus datos y confirmes nuevamente.')
+        recoverRejected(state.error)
+        if (state.error) setError(state.error)
+        if (state.error?.includes('[CONTINUE_LOT:')) revealProcessingField('continuation-' + state.error.split('[CONTINUE_LOT:')[1].split(']')[0])
+        setMessage('El intento anterior fue rechazado. Conservamos el borrador y los datos confirmados para que revises e intentes nuevamente.')
         return
       }
       if (state.status === 'queued') { setSubmitState('unknown'); setMessage('La operación sigue en cola. No generes otra operación ni cambies el borrador; vuelve a comprobar más tarde.') ; return }
@@ -468,7 +588,7 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
         const status = await getProcessingOperationState(draft.operationId)
         if (status.status === 'confirmed') { finishConfirmed(); return }
         if (status.status === 'queued') { setSubmitState('unknown'); setMessage('Pendiente de comprobación. No vuelvas a registrarla; consulta el estado con el mismo identificador.'); setError(errorMessage); return }
-        if (status.status === 'rejected') { recoverRejected(); setError(status.error); if (status.error.includes('[CONTINUE_LOT:')) revealProcessingField('continuation-' + status.error.split('[CONTINUE_LOT:')[1].split(']')[0]); setMessage('El servidor rechazó la operación sin confirmarla. Puedes corregir el borrador.') ; return }
+        if (status.status === 'rejected') { recoverRejected(status.error); setError(status.error); if (status.error.includes('[CONTINUE_LOT:')) revealProcessingField('continuation-' + status.error.split('[CONTINUE_LOT:')[1].split(']')[0]); setMessage('El servidor rechazó la operación sin confirmarla. Conservamos tus datos ingresados para que corrijas e intentes nuevamente.') ; return }
         setSubmitState('rejected'); setDraft(current => ({ ...current, operationPending: false })); setError(errorMessage); setMessage('No hay una operación guardada. El borrador y su identificador se conservan.')
       } catch {
         setSubmitState('unknown'); setError(errorMessage); setMessage('No se conoce el resultado. Conservamos el identificador; primero comprueba el estado antes de reintentar.')
@@ -633,7 +753,7 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
       {step === 0 && <SectionCard title="Paso 1 · Producto de origen y lotes">
         <div className="space-y-3">
           {canAdmin ? <Field label="Almacén de origen" required><SelectInput value={draft.location} onChange={event => editDraft(current => ({ ...current, location: event.target.value, sourceProductId: '', sources: [], destinations: [freshDestination(today)], materials: [], costs: [], weightExceptionReason: '' }))}>{locationOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</SelectInput></Field> : <div className="rounded-xl bg-slate-50 p-3 text-sm"><b>Almacén asignado:</b> {data.warehouses.find(item => item.id === fixedLocation)?.name || (fixedLocation === 'central' ? 'Almacén central' : fixedLocation)}</div>}
-          <Field label="Tipo de elaboración"><SelectInput value={draft.processType} onChange={event => editDraft(current => ({ ...current, processType: event.target.value as Draft['processType'], destinations: current.destinations.map(item => ({ ...item, continuePhysicalLot: false })) }))}><option value="bagging">Sacheteado y embolsado</option><option value="portioning">Porcionado</option></SelectInput><p className="mt-1 text-xs text-slate-500">Este flujo transforma producto a granel. El reemplazo de bolsas de producto terminado y la liberación de pendientes requieren procedimientos separados.</p></Field>
+          <Field label="Tipo de elaboración"><SelectInput data-processing-anchor="process-type" value={draft.processType} onChange={event => handleProcessTypeChange(event.target.value as Draft['processType'])}><option value="bagging">Sacheteado y embolsado</option><option value="portioning">Porcionado</option></SelectInput><p className="mt-1 text-xs text-slate-500">Este flujo transforma producto a granel. El reemplazo de bolsas de producto terminado y la liberación de pendientes requieren procedimientos separados.</p></Field>
           <Field label="Producto a granel · unidad kg" required hint="Solo aparecen SKU con lotes elegibles. El servidor vuelve a comprobar stock, lote y vencimiento al confirmar.">
             <ChoiceButton
               dataProcessingAnchor="source-product"
@@ -824,6 +944,19 @@ export function SacheteadoView({ session, data, reservationTarget = null, onRese
            <div data-processing-anchor="save-draft" className="mt-2 flex flex-wrap gap-2"><SecondaryButton onClick={() => { if (persistDraft(session.uid, draft)) setMessage('Borrador guardado solo en este dispositivo. No reservó ni consumió stock.'); else setError('No se pudo guardar el borrador en este dispositivo.') }}><Save size={15} />Guardar borrador</SecondaryButton><span className="self-center text-[11px] font-semibold text-slate-500">El borrador no cambia inventario. Se vuelve a validar contra los lotes actuales al confirmar.</span></div>
         </SectionCard>
         {warehouseNeedsAdmin && <div role="status" className="rounded-2xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">Esta elaboración contiene una cortesía o descarte que debe confirmar Administración. El borrador permanece local; no hay solicitud de aprobación enviada.</div>}
+        {draft.destinations.map((destination, index) => {
+          if (destination.kind === 'discard') return null
+          const existing = continuation(destination)
+          if (!existing) return null
+          const issueText = existing.problem
+            || (destination.manufacturedOn !== existing.primaryLot.manufacturedOn || destination.expiresOn !== existing.primaryLot.expiresOn
+              ? `Las fechas del lote físico ${existing.primaryLot.lotCode} (Destino ${index + 1}) no coinciden con las registradas.`
+              : !destination.continuePhysicalLot
+                ? `Falta confirmar la continuación del lote físico ${existing.primaryLot.lotCode} (Destino ${index + 1}) en el Paso 2.`
+                : '')
+          if (!issueText) return null
+          return <div key={`step4-cont-${destination.id}`} role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950"><span>{issueText}</span><SecondaryButton onClick={() => revealProcessingField(`continuation-${destination.id}`, 1)}>Revisar en Paso 2</SecondaryButton></div>
+        })}
          <div className="grid gap-2 sm:grid-cols-2"><SecondaryButton full onClick={() => setStep(2)}><ChevronLeft size={16} />Volver</SecondaryButton><div data-processing-anchor="confirm"><PrimaryButton full disabled={Boolean(massError) || (quantityWarnings.length > 0 && !(session.role === 'admin' && (draft.weightExceptionReason || '').trim().length >= 12)) || warehouseNeedsAdmin || submitState === 'sending' || submitState === 'unknown'} onClick={() => void submit()}>{submitState === 'sending' ? 'Esperando servidor…' : <><ShieldCheck size={16} />Confirmar elaboración</>}</PrimaryButton>{quantityWarnings.length > 0 && <p className="mt-2 text-xs font-extrabold text-rose-800">Corrige la cantidad comercial antes de confirmar.</p>}</div></div>
       </div>}
 

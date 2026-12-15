@@ -1,4 +1,4 @@
-import { evaluateLotContinuation, physicalSourceLotKey } from '../processingContinuation.ts'
+import { evaluateLotContinuation, isCompatiblePrimaryProcessType, physicalSourceLotKey } from '../processingContinuation.ts'
 import {
   evaluateProductCompatibility,
   extractProductCompatibilityAttributes,
@@ -7,6 +7,7 @@ import {
 } from '../processingCompatibility.ts'
 import { normalizeProcessingUiType } from '../processingUi.ts'
 import type { DistLot, DistProduct } from '../../types.ts'
+import type { ProcessingBatch } from '../processing.ts'
 
 const assert = {
   ok(cond: unknown, msg?: string) {
@@ -321,7 +322,93 @@ const evalAmbiguousProv = evaluateLotContinuation({
 assert.equal(evalAmbiguousProv?.compatible, false)
 assert.equal(evalAmbiguousProv?.status, 'ambiguous_origin')
 
-// 8. Recuperación de borrador antiguo
+// 8. Continuación entre Sacheteado (bagging) y Porcionado (portioning) — caso TARATEÑO 14/12/2026
+assert.equal(isCompatiblePrimaryProcessType('portioning', 'bagging'), true)
+assert.equal(isCompatiblePrimaryProcessType('bagging', 'portioning'), true)
+assert.equal(isCompatiblePrimaryProcessType('repackaging', 'bagging'), false)
+
+const tarSource = makeProduct({ id: 'sku-chorizo-de-freir-a-granel-muplsf4q', name: 'Chorizo de FREIR a granel', unitType: 'kg' })
+const tarDest500 = makeProduct({ id: 'vac-chorizo-freir-500', name: 'Sachet Chorizo de freír tipo TARATEÑO 500G', unitType: 'package', documentedPackageWeightKg: 0.5 })
+const tarSourceLot = makeLot({
+  id: 'intake_tar_101226',
+  productId: tarSource.id,
+  lotCode: '101226',
+  manufacturedOn: '2026-12-10',
+  expiresOn: '2026-12-20',
+  productionCost: 36.59,
+  quantities: { central: 7.76 },
+})
+const tarFinished121226 = makeLot({
+  id: 'processing_tar_121226',
+  productId: tarDest500.id,
+  unitType: 'package',
+  lotCode: '121226',
+  manufacturedOn: '2026-12-10',
+  packagedOn: '2026-12-12',
+  expiresOn: '2027-01-12',
+  productionCost: 18.660938,
+  quantities: { central: 32 },
+  processingBatchId: 'batch_tar_portioning',
+  processingProcessType: 'portioning',
+  processingDestinationKind: 'finished',
+  processingSourceLotIds: [tarSourceLot.id],
+})
+const tarBatchPrev = {
+  id: 'batch_tar_portioning',
+  processType: 'portioning',
+  sourceProductId: tarSource.id,
+  sourceProductName: tarSource.name,
+  status: 'confirmed',
+} as unknown as ProcessingBatch
+
+const tarFrontendEval = evaluateLotContinuation({
+  destinationKind: 'finished',
+  destinationProductId: tarDest500.id,
+  destinationUnitType: 'package',
+  destinationLotCode: '121226',
+  sourceProductId: tarSource.id,
+  sourceProductName: tarSource.name,
+  processType: 'bagging',
+  locationKey: 'central',
+  allLots: [tarSourceLot, tarFinished121226],
+  selectedSourceLots: [tarSourceLot],
+  previousBatchesById: { [tarBatchPrev.id]: tarBatchPrev },
+})
+assert.equal(tarFrontendEval?.compatible, true, `TARATEÑO frontend debe permitir continuar portioning->bagging: ${tarFrontendEval?.problem}`)
+
+const repackPrevEval = evaluateLotContinuation({
+  destinationKind: 'finished',
+  destinationProductId: tarDest500.id,
+  destinationUnitType: 'package',
+  destinationLotCode: '121226',
+  sourceProductId: tarSource.id,
+  sourceProductName: tarSource.name,
+  processType: 'bagging',
+  locationKey: 'central',
+  allLots: [tarSourceLot, { ...tarFinished121226, processingBatchId: 'batch_repack_prev', processingProcessType: 'repackaging' }],
+  selectedSourceLots: [tarSourceLot],
+  previousBatchesById: { batch_repack_prev: { ...tarBatchPrev, id: 'batch_repack_prev', processType: 'repackaging' } },
+})
+assert.equal(repackPrevEval?.compatible, false)
+assert.match(repackPrevEval?.problem || '', /tipo de elaboración.*no es compatible/i)
+
+const foreignOriginBatchEval = evaluateLotContinuation({
+  destinationKind: 'finished',
+  destinationProductId: tarDest500.id,
+  destinationUnitType: 'package',
+  destinationLotCode: '121226',
+  sourceProductId: chorizoCrudoPicanteGranel.id,
+  sourceProductName: chorizoCrudoPicanteGranel.name,
+  processType: 'bagging',
+  locationKey: 'central',
+  allLots: [tarSourceLot, tarFinished121226],
+  selectedSourceLots: [tarSourceLot],
+  previousBatchesById: { [tarBatchPrev.id]: tarBatchPrev },
+})
+assert.equal(foreignOriginBatchEval?.compatible, false)
+assert.match(foreignOriginBatchEval?.problem || '', /producto de origen no coincide/i)
+
+// 9. Recuperación de borrador antiguo
 assert.equal(normalizeProcessingUiType('repackaging'), 'bagging')
 
 console.log('processingIntegrity: identidad física, continuación, subconjuntos, ambigüedad, compatibilidad y bloqueos PASS')

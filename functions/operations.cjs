@@ -5956,7 +5956,7 @@ handlers.confirmProcessingBatch = async (o, p) => {
       id: lotId, restaurantId: 'sanjose', productId: target.id, productName: target.name, unitType: target.unitType,
       lotCode: destination.lotCode, manufacturedOn: destination.manufacturedOn, packagedOn: destination.packagedOn, expiresOn: destination.expiresOn,
       productionCost: unitCost, quantities: { [loc]: destination.commercialQuantity }, quarantined: false, legacy: false,
-      processingCommercialBlocked: true, processingBatchId: batchId, processingDestinationId: destination.id, processingDestinationKind: destination.kind,
+      processingCommercialBlocked: true, processingBatchId: batchId, processingProcessType: p.processType, processingDestinationId: destination.id, processingDestinationKind: destination.kind,
       processingPhysicalWeightGRemaining: destination.netWeightG, processingCostCentsRemaining: costCents,
       processingSourceLotIds: destinationSourceAllocations[index].map(row => row.sourceLotId), processingSourceAllocations: destinationSourceAllocations[index], processingSourceAllocationBasis: 'batch_blend_accounting_allocation', processingCostTotalCents: costCents,
       ...(target.unitType === 'kg' ? {} : { processingPackageWeightLedger: { packageCount: destination.commercialQuantity, measuredNetWeightG: destination.netWeightG, consumedCount: 0, consumedWeightG: 0, nextPackageIndex: 0, weightBasis: destination.weightBasis } }),

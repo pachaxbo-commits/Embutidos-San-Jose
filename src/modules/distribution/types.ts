@@ -915,6 +915,7 @@ export interface DistLot {
  processingCommercialRelease?: { status: 'released'; batchId: string; authorizationId?: string; approvedBy: string; approvedAt: string; operationId: string; reason: string; physicalWeightG: number; costCents: number };
  processingRepackId?: string;
  processingBatchId?: string;
+ processingProcessType?: import('./domain/processing.ts').ProcessingBatch['processType'];
  processingDestinationId?: string;
  processingDestinationKind?: import('./domain/processing.ts').ProcessingDestinationKind;
  processingPhysicalWeightGRemaining?: number;

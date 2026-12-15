@@ -19,7 +19,7 @@ Regla:
 
 Evaluado en `evaluateLotContinuation()` (UI y validación previa) y `validateContinuationServer()` (`confirmProcessingBatch` en `functions/operations.cjs`):
 
-1. **Consistencia histórica obligatoria:** Todos los documentos `finished` previos con el mismo `(productId, lotCode)` deben coincidir en `lotCode`, `manufacturedOn`, `expiresOn`, `sourceProductId`, `processType` y `unitType`.
+1. **Consistencia histórica obligatoria:** Todos los documentos `finished` previos con el mismo `(productId, lotCode)` deben coincidir en `lotCode`, `manufacturedOn`, `expiresOn`, `sourceProductId`, `unitType` y pertenecer a procesos primarios de transformación desde granel compatibles (`bagging` / `Sacheteado y embolsado` y `portioning` / `Porcionado` son compatibles entre sí; `repackaging` / `Reenvasado` sigue siendo incompatible). La UI consulta las elaboraciones referenciadas bajo demanda y aplica exactamente las mismas reglas de paridad que el servidor antes del envío, conservando marcada la casilla de confirmación salvo que cambie la identidad del destino o lote de origen (mostrando aviso explícito cuando ocurra).
 2. **Protección contra ambigüedad de origen (`ambiguous_origin`):** Aunque dos documentos internos de materia prima compartan `(productId, lotCode, manufacturedOn, expiresOn)`, el sistema **no** los agrupa ni los continúa automáticamente si difieren en procedencia (`intake`, `processing:<batchId>`, `quarantine_resolved`, `repack`) o en `productionCost` histórico. En esos casos exige revisión explícita de Administración.
 3. **Validación de origen por subconjunto físico (`selectedOrigins ⊆ historicalOrigins`):**
    - La elaboración nueva **no** exige volver a seleccionar lotes históricos que ya se encuentran agotados (`stock = 0`).
