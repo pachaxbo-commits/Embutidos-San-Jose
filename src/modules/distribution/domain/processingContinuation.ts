@@ -40,6 +40,31 @@ export interface LotContinuationEvaluation {
   unexpectedSelectedOrigins: PhysicalOriginGroup[]
 }
 
+const PRIMARY_PROCESSING_TYPES = new Set(['bagging', 'portioning'])
+
+const PROCESS_TYPE_LABELS: Record<string, string> = {
+  bagging: 'Sacheteado y embolsado',
+  portioning: 'Porcionado',
+  repackaging: 'Reenvasado',
+}
+
+export function formatProcessTypeLabel(processType?: string | null): string {
+  const key = String(processType || '').trim()
+  return PROCESS_TYPE_LABELS[key] || key || 'Desconocido'
+}
+
+/**
+ * Sacheteado/embolsado y porcionado transforman materia prima a granel en presentaciones
+ * terminadas compatibles entre sí para continuar un mismo lote físico; solo reenvasado es incompatible.
+ */
+export function isCompatiblePrimaryProcessType(prevType?: string | null, nextType?: string | null): boolean {
+  const prev = String(prevType || '').trim()
+  const next = String(nextType || '').trim()
+  if (!prev || !next) return false
+  if (prev === next) return PRIMARY_PROCESSING_TYPES.has(prev)
+  return PRIMARY_PROCESSING_TYPES.has(prev) && PRIMARY_PROCESSING_TYPES.has(next)
+}
+
 export function normalizeLotCode(code: string | undefined | null): string {
   return String(code || '').trim().toUpperCase()
 }
@@ -152,11 +177,12 @@ export function evaluateLotContinuation(params: {
   destinationLotCode: string
   currentBatchId?: string
   sourceProductId?: string
+  sourceProductName?: string
   processType?: string
   locationKey?: string
   allLots: DistLot[]
   selectedSourceLots: DistLot[]
-  previousBatchesById?: Record<string, ProcessingBatch | undefined>
+  previousBatchesById?: Record<string, ProcessingBatch | null | undefined>
 }): LotContinuationEvaluation | null {
   const normalizedCode = normalizeLotCode(params.destinationLotCode)
   if (params.destinationKind !== 'finished' || !params.destinationProductId || !normalizedCode) return null
@@ -237,13 +263,28 @@ export function evaluateLotContinuation(params: {
     }
   }
 
-  if (params.previousBatchesById && params.processType && params.sourceProductId) {
-    const batchMismatch = matchingLots.some(item => {
-      const batch = item.processingBatchId ? params.previousBatchesById?.[item.processingBatchId] : undefined
-      return batch && (batch.processType !== params.processType || batch.sourceProductId !== params.sourceProductId)
-    })
-    if (batchMismatch) {
-      const msg = 'El tipo de elaboración o el producto de origen no coincide con el lote físico existente.'
+  for (const item of matchingLots) {
+    const hasBatchLookup = Boolean(params.previousBatchesById && item.processingBatchId && Object.prototype.hasOwnProperty.call(params.previousBatchesById, item.processingBatchId))
+    const batch = item.processingBatchId ? params.previousBatchesById?.[item.processingBatchId] : undefined
+    if (hasBatchLookup && batch === null) {
+      const msg = `No se encontró la elaboración original del lote físico existente ${primaryLot.lotCode}. Se requiere revisión de Administración.`
+      return {
+        primaryLot,
+        matchingLots,
+        status: 'historical_conflict',
+        compatible: false,
+        problem: msg,
+        summaryMessage: msg,
+        historicalOrigins,
+        selectedOrigins,
+        missingHistoricalOrigins: [],
+        unexpectedSelectedOrigins: selectedOrigins,
+      }
+    }
+    if (batch && params.sourceProductId && batch.sourceProductId !== params.sourceProductId) {
+      const expectedName = batch.sourceProductName || batch.sourceProductId
+      const currentName = params.sourceProductName || params.sourceProductId
+      const msg = `El producto de origen no coincide con el lote físico existente ${primaryLot.lotCode} (registrado: ${expectedName}; seleccionado: ${currentName}).`
       return {
         primaryLot,
         matchingLots,
@@ -257,11 +298,30 @@ export function evaluateLotContinuation(params: {
         unexpectedSelectedOrigins: selectedOrigins,
       }
     }
-  } else if (params.sourceProductId) {
+    const prevType = batch?.processType || item.processingProcessType
+    if (prevType && params.processType && !isCompatiblePrimaryProcessType(prevType, params.processType)) {
+      const msg = `El tipo de elaboración (${formatProcessTypeLabel(params.processType)}) no es compatible con el lote físico existente ${primaryLot.lotCode}, registrado como ${formatProcessTypeLabel(prevType)}.`
+      return {
+        primaryLot,
+        matchingLots,
+        status: 'incompatible_lot',
+        compatible: false,
+        problem: msg,
+        summaryMessage: msg,
+        historicalOrigins,
+        selectedOrigins,
+        missingHistoricalOrigins: [],
+        unexpectedSelectedOrigins: selectedOrigins,
+      }
+    }
+  }
+
+  if (params.sourceProductId) {
     const knownForeignOrigin = historicalOrigins.some(origin => origin.productId && origin.productId !== params.sourceProductId)
     if (knownForeignOrigin) {
       const expectedProducts = [...new Set(historicalOrigins.map(o => o.productId).filter(Boolean))].join(', ')
-      const msg = `El lote terminado ${primaryLot.lotCode} proviene de otro producto a granel (${expectedProducts}). No puede continuarse con el producto de origen actual.`
+      const currentName = params.sourceProductName || params.sourceProductId
+      const msg = `El producto de origen no coincide con el lote físico existente ${primaryLot.lotCode} (registrado: ${expectedProducts}; seleccionado: ${currentName}).`
       return {
         primaryLot,
         matchingLots,

@@ -18,6 +18,7 @@
     "test:rules": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only firestore,auth,functions \"node firebase/tests/serverOperations.test.mjs\"",
     "test:processing-domain": "node --experimental-strip-types src/modules/distribution/domain/__tests__/processingDomain.test.ts",
     "test:processing-integrity": "node --experimental-strip-types src/modules/distribution/domain/__tests__/processingIntegrity.test.ts",
+    "test:processing-parity": "node --experimental-strip-types scripts/test-processing-parity.mjs",
     "test:processing-integrity-e2e": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only firestore,auth \"node firebase/tests/processingIntegrityE2e.test.mjs\"",
     "test:processing-integrity-browser": "firebase --config firebase.json emulators:exec --project demo-pachax-audit --only auth,firestore,functions \"node firebase/tests/processingIntegrityBrowserE2e.test.mjs\"",
     "test:processing-review-domain": "node --experimental-strip-types src/modules/distribution/domain/__tests__/processingReview.test.ts",

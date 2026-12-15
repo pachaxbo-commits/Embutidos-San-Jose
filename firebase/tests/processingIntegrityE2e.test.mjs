@@ -366,6 +366,130 @@ try {
   assert.match(rejAmbiguous.error, /procedencia o costo histórico diferente/i)
   console.log('PASS Continuación con origen ambiguo (costo/procedencia distinta) bloqueada en backend')
 
+  // 9. Incidente real TARATEÑO (portioning -> bagging en lote físico existente 121226 desde 101226)
+  const tarSrcId = `${prefix}-tar-freir-granel`
+  const tarDstId = `${prefix}-tar-500g`
+  const tarSrcLotId = `${prefix}-tar-101226`
+  await Promise.all([
+    root.collection('distProducts').doc(tarSrcId).set({
+      id: tarSrcId, restaurantId: 'sanjose', name: 'Chorizo de FREIR a granel', unitType: 'kg', active: true, productionCost: 36.59, referencePrice: 42,
+    }),
+    root.collection('distProducts').doc(tarDstId).set({
+      id: tarDstId, restaurantId: 'sanjose', name: 'Sachet Chorizo de freír tipo TARATEÑO 500G', unitType: 'package', documentedPackageWeightKg: 0.5, active: true, productionCost: 19, referencePrice: 25,
+    }),
+    root.collection('distLots').doc(tarSrcLotId).set({
+      id: tarSrcLotId, restaurantId: 'sanjose', productId: tarSrcId, productName: 'Chorizo de FREIR a granel',
+      unitType: 'kg', lotCode: '101226', manufacturedOn: dSrcMfg, expiresOn: dSrcExp, productionCost: 36.59, quantities: { central: 24.62 },
+    }),
+    root.collection('distBalances').doc(`central__${tarSrcId}`).set({
+      id: `central__${tarSrcId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: tarSrcId, unitType: 'kg', quantity: 24.62,
+    }),
+  ])
+  const tarInit = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-tar-init-portion`,
+    processType: 'portioning',
+    sourceProductId: tarSrcId,
+    location: 'central',
+    processingDate: dFirstPkg,
+    inputWeightG: 16860,
+    sourceAllocations: [{ lotId: tarSrcLotId, quantity: 16.86, measuredNetWeightG: 16860 }],
+    destinations: [
+      { id: 'd-tar-1', kind: 'finished', productId: tarDstId, commercialQuantity: 32, netWeightG: 16320, nominalWeightG: 500, weightBasis: 'measured_total', lotCode: '121226', manufacturedOn: dSrcMfg, packagedOn: dFirstPkg, expiresOn: dFinExp },
+      { id: 'd-tar-2', kind: 'discard', netWeightG: 540, reason: 'PEDAZOS' },
+    ],
+  })
+  assert.equal(tarInit.status, 'confirmed')
+  assert.equal((await read('distLots', tarSrcLotId)).quantities.central, 7.76)
+
+  const tarCont = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-tar-cont-bagging`,
+    processType: 'bagging',
+    sourceProductId: tarSrcId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 4120,
+    sourceAllocations: [{ lotId: tarSrcLotId, quantity: 4.12, measuredNetWeightG: 4120 }],
+    destinations: [
+      { id: 'd-tar-c1', kind: 'finished', productId: tarDstId, commercialQuantity: 8, netWeightG: 4020, nominalWeightG: 500, weightBasis: 'measured_total', lotCode: '121226', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dFirstPkg, expiresOn: dFinExp },
+      { id: 'd-tar-c2', kind: 'discard', netWeightG: 100, reason: 'REVENTADOS' },
+    ],
+  })
+  assert.equal(tarCont.status, 'confirmed')
+  assert.equal((await read('distLots', tarSrcLotId)).quantities.central, 3.64)
+  assert.equal((await read('distBalances', `central__${tarDstId}`)).quantity, 40)
+  console.log('PASS TARATEÑO portioning -> bagging confirmado en backend (saldo 7.76 -> 3.64 kg, 40 paquetes)')
+
+  // 10. Segunda familia (Mortadela bagging -> portioning) y bloqueo explícito si lote previo es repackaging
+  const mortSrcId = `${prefix}-mort-jam-granel`
+  const mortDstId = `${prefix}-mort-jam-500`
+  const mortSrcLotId = `${prefix}-mort-lot-1`
+  await Promise.all([
+    root.collection('distProducts').doc(mortSrcId).set({
+      id: mortSrcId, restaurantId: 'sanjose', name: 'Mortadela JAMONADA Granel', unitType: 'kg', active: true, productionCost: 22, referencePrice: 30,
+    }),
+    root.collection('distProducts').doc(mortDstId).set({
+      id: mortDstId, restaurantId: 'sanjose', name: 'Mortadela jamonada PORCIONADA de 0.5 KG', unitType: 'package', documentedPackageWeightKg: 0.5, active: true, productionCost: 11, referencePrice: 16,
+    }),
+    root.collection('distLots').doc(mortSrcLotId).set({
+      id: mortSrcLotId, restaurantId: 'sanjose', productId: mortSrcId, productName: 'Mortadela JAMONADA Granel',
+      unitType: 'kg', lotCode: 'M1012', manufacturedOn: dSrcMfg, expiresOn: dSrcExp, productionCost: 22, quantities: { central: 5 },
+    }),
+    root.collection('distBalances').doc(`central__${mortSrcId}`).set({
+      id: `central__${mortSrcId}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: mortSrcId, unitType: 'kg', quantity: 5,
+    }),
+  ])
+  await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-mort-bagging-1`,
+    processType: 'bagging',
+    sourceProductId: mortSrcId,
+    location: 'central',
+    processingDate: dFirstPkg,
+    inputWeightG: 2000,
+    sourceAllocations: [{ lotId: mortSrcLotId, quantity: 2, measuredNetWeightG: 2000 }],
+    destinations: [
+      { id: 'm1', kind: 'finished', productId: mortDstId, commercialQuantity: 4, netWeightG: 2000, nominalWeightG: 500, weightBasis: 'measured_total', lotCode: 'MORT-12', manufacturedOn: dSrcMfg, packagedOn: dFirstPkg, expiresOn: dFinExp },
+    ],
+  })
+  const mortPortionCont = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-mort-portion-2`,
+    processType: 'portioning',
+    sourceProductId: mortSrcId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: mortSrcLotId, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'm2', kind: 'finished', productId: mortDstId, commercialQuantity: 2, netWeightG: 1000, nominalWeightG: 500, weightBasis: 'measured_total', lotCode: 'MORT-12', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  })
+  assert.equal(mortPortionCont.status, 'confirmed')
+  assert.equal((await read('distBalances', `central__${mortDstId}`)).quantity, 6)
+
+  // Lote previo registrado como repackaging debe seguir bloqueando bagging
+  const repackPrevBatch = `${prefix}-repack-batch`
+  await root.collection('distProcessingBatches').doc(repackPrevBatch).set({
+    id: repackPrevBatch, restaurantId: 'sanjose', status: 'confirmed', processType: 'repackaging', sourceProductId: mortSrcId,
+  })
+  await root.collection('distLots').doc(`${prefix}-repack-fin`).set({
+    id: `${prefix}-repack-fin`, restaurantId: 'sanjose', productId: mortDstId, productName: 'Mortadela jamonada PORCIONADA de 0.5 KG',
+    unitType: 'package', lotCode: 'MORT-REPACK', manufacturedOn: dSrcMfg, packagedOn: dFirstPkg, expiresOn: dFinExp, productionCost: 11, quantities: { central: 0 },
+    processingBatchId: repackPrevBatch, processingDestinationKind: 'finished', processingSourceLotIds: [mortSrcLotId],
+  })
+  const rejRepackCont = await run(adminUid, 'confirmProcessingBatch', {
+    batchId: `${prefix}-mort-repack-rej`,
+    processType: 'bagging',
+    sourceProductId: mortSrcId,
+    location: 'central',
+    processingDate: dToday,
+    inputWeightG: 1000,
+    sourceAllocations: [{ lotId: mortSrcLotId, quantity: 1, measuredNetWeightG: 1000 }],
+    destinations: [
+      { id: 'mr', kind: 'finished', productId: mortDstId, commercialQuantity: 2, netWeightG: 1000, weightBasis: 'measured_total', lotCode: 'MORT-REPACK', continuePhysicalLot: true, manufacturedOn: dSrcMfg, packagedOn: dToday, expiresOn: dFinExp },
+    ],
+  }, 'rejected')
+  assert.match(rejRepackCont.error, /tipo de elaboración.*no es compatible/i)
+  console.log('PASS Segunda familia bagging->portioning confirmada y repackaging rechazado con mensaje claro')
+
   console.log('ALL PROCESSING INTEGRITY E2E EMULATOR TESTS PASSED')
 } finally {
   await env.cleanup()
