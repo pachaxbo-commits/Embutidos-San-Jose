@@ -1727,6 +1727,7 @@ export interface RegisterExpenseInput {
   expenseUnit?: PurchaseUnit
   expenseUnitLabel?: string
   expenseUnitPrice?: number
+  expenseLines?: Array<{ description: string; quantity: number; unit: PurchaseUnit; unitLabel?: string; unitPrice: number; total: number }>
   group?: ExpenseGroupId
   groupId?: ExpenseGroupId
   groupName?: string

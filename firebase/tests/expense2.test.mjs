@@ -100,6 +100,24 @@ try {
   await command(admin, 'expense', { ...unitExpenseInput, expenseQuantity: 0, amount: 0 }, 'rejected', `${prefix}-unit-expense-zero`)
   const roundedUnitExpense = await command(admin, 'expense', { ...unitExpenseInput, amount: 3.89, expenseQuantity: 3.111, expenseUnit: 'kg', expenseUnitPrice: 1.25 }, 'confirmed', `${prefix}-unit-expense-rounding`)
   ok(roundedUnitExpense.result.amount === 3.89, 'las cantidades fraccionarias redondean a dos decimales del importe')
+  const multiLineId = `${prefix}-multi-line-expense`
+  const multiLineInput = { presetId: 'admin-category:administration-5', amount: 185, paymentMethod: 'cash', routeId: 'administracion', routeName: 'Administración', expenseLines: [
+    { description: 'Detergente', quantity: 3, unit: 'unit', unitPrice: 20, total: 60 },
+    { description: 'Bolsas', quantity: 5, unit: 'box', unitPrice: 15, total: 75 },
+    { description: 'Desinfectante', quantity: 2, unit: 'liter', unitPrice: 25, total: 50 },
+  ] }
+  const multiLine = await command(admin, 'expense', multiLineInput, 'confirmed', multiLineId)
+  const multiLineExpense = await read('distExpenses', multiLineId)
+  ok(multiLineExpense.amount === 185 && multiLineExpense.expenseLines.length === 3 && multiLineExpense.cashPaidAmount === 185 && multiLine.result.id === multiLineId, 'tres artículos con unidades distintas crean un egreso y salida de caja únicos por Bs185')
+  await command(admin, 'expense', { ...multiLineInput, amount: 184 }, 'rejected', `${prefix}-multi-line-total-rejected`)
+  await command(admin, 'expense', { ...multiLineInput, expenseLines: multiLineInput.expenseLines.map((line, index) => index ? line : { ...line, total: 59 }) }, 'rejected', `${prefix}-multi-line-subtotal-rejected`)
+  const multiCreditId = `${prefix}-multi-line-credit`
+  await command(admin, 'expense', { ...multiLineInput, amount: 185, paymentMethod: 'credit', supplierId, dayKey: '2026-12-02' }, 'confirmed', multiCreditId)
+  const multiCreditExpense = await read('distExpenses', multiCreditId)
+  const multiCreditPayable = await read('distPayables', multiCreditId)
+  ok(multiCreditExpense.expenseLines.length === 3 && multiCreditExpense.cashPaidAmount === 0 && multiCreditPayable.totalAmount === 185 && multiCreditPayable.balance === 185, 'egreso detallado a crédito mantiene tres artículos y crea una obligación única sin salida de caja')
+  const multiLineMovements = await root.collection('distStockMovements').where('refId', '==', multiLineId).get()
+  ok(multiLineMovements.empty, 'registrar artículos de egreso no crea movimientos de inventario')
   await command(admin, 'expense', { ...unitExpenseInput, amount: 74.82, expenseUnitPrice: 3.741 }, 'rejected', `${prefix}-unit-expense-precision`)
   const distributorUnitExpense = await command(distributor, 'expense', { presetId: 'fuel', amount: 60, expenseQuantity: 5, expenseUnit: 'unit', expenseUnitPrice: 12, paymentMethod: 'cash', routeId, routeName: 'Ruta QA' })
   ok(distributorUnitExpense.result.expenseQuantity === 5 && distributorUnitExpense.result.expenseUnitPrice === 12 && distributorUnitExpense.result.amount === 60, 'chofer registra cantidad y precio en el mismo permiso de egreso de ruta')

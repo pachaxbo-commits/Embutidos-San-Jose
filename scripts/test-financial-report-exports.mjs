@@ -48,6 +48,33 @@ try {
   assert.equal(get(reportSheets(data, [day]), 'summary').rows.find(row => row[0] === 'Costo de producción registrado de lo vendido y reemplazos')[1], 138)
   assert.equal(get(reportSheets(data, ['2026-12-01']), 'cashFlow').meta.netFlow, -60)
   assert.equal(get(reportSheets(data, [day], 'route-other'), 'cashFlow').meta.netFlow, 0)
+  const multiExpense = expense('egreso-multiarticulo', 185, {
+    paymentMethod: 'cash', cashPaidAmount: 185,
+    expenseLines: [
+      { description: 'Detergente', quantity: 3, unit: 'unit', unitPrice: 20, total: 60 },
+      { description: 'Bolsas', quantity: 5, unit: 'box', unitPrice: 15, total: 75 },
+      { description: 'Desinfectante', quantity: 2, unit: 'liter', unitPrice: 25, total: 50 },
+    ],
+  })
+  const expenseSheet = get(reportSheets({ ...data, expenses: [multiExpense] }, [day]), 'expenses')
+  assert.equal(expenseSheet.rows.filter(row => row[0] !== 'TOTAL').length, 1, 'un egreso multiartículo sigue siendo una sola operación en el reporte')
+  assert.equal(expenseSheet.rows[0][4], 'Detergente: 3 unit; unitario Bs 20; subtotal Bs 60 | Bolsas: 5 box; unitario Bs 15; subtotal Bs 75 | Desinfectante: 2 liter; unitario Bs 25; subtotal Bs 50')
+  assert.equal(expenseSheet.rows[0][5], 185)
+  assert.equal(expenseSheet.rows.at(-1)[5], 185, 'el total de Bs185 se contabiliza una sola vez')
+  await exportExcel([expenseSheet], 'QA', 'multi-expense.xlsx')
+  const multiWorkbook = new ExcelJS.Workbook()
+  await multiWorkbook.xlsx.load(await downloads.get('multi-expense.xlsx'))
+  const multiWorksheet = multiWorkbook.getWorksheet('Gastos')
+  const expenseExcelRow = multiWorksheet.getRows(1, multiWorksheet.rowCount).find(row => row.values.includes('egreso-multiarticulo'))
+  const expenseExcelTotal = multiWorksheet.getRows(1, multiWorksheet.rowCount).find(row => row.values.includes('TOTAL') && row.values.includes(185))
+  assert.ok(expenseExcelRow, 'Excel incluye el registro detallado')
+  assert.equal(expenseExcelRow.getCell(6).value, 185)
+  assert.equal(expenseExcelRow.getCell(5).value, expenseSheet.rows[0][4])
+  assert.ok(expenseExcelTotal, 'Excel conserva un total general de Bs185 una sola vez')
+  await exportPdf([expenseSheet], 'QA', 'multi-expense.pdf')
+  const multiPdf = Buffer.from(await downloads.get('multi-expense.pdf'))
+  assert.equal(multiPdf.subarray(0, 4).toString(), '%PDF')
+  assert.ok(multiPdf.length > 1_000, 'el PDF del detalle de egreso se genera con contenido')
   await exportExcel([flow], 'QA', 'integrity.xlsx')
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(await downloads.get('integrity.xlsx'))

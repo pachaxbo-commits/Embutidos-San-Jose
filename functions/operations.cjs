@@ -2936,6 +2936,29 @@ async function expense(o, p) {
   const paymentMethods = ["cash", "transfer", "other", ...(o.member.role === "admin" ? ["credit"] : [])];
   check(Number.isFinite(p.amount) && p.amount > 0, "Revisa el monto.");
   const hasQuantityDetail = p.expenseQuantity !== undefined || p.expenseUnit !== undefined || p.expenseUnitLabel !== undefined || p.expenseUnitPrice !== undefined;
+  let expenseLines;
+  if (p.expenseLines !== undefined) {
+    const units = ["kg", "g", "unit", "box", "sack", "liter", "other"];
+    check(Array.isArray(p.expenseLines) && p.expenseLines.length > 0 && p.expenseLines.length <= 50,
+      "Agrega entre 1 y 50 artículos detallados.");
+    expenseLines = p.expenseLines.map((line) => {
+      const description = String(line?.description || "").trim();
+      const quantity = Number(line?.quantity), unitPrice = Number(line?.unitPrice);
+      check(description.length > 0 && description.length <= 120, "Cada artículo necesita una descripción.");
+      check(units.includes(line?.unit), "Selecciona una unidad válida para cada artículo.");
+      check(Number.isFinite(quantity) && quantity > 0 && quantity <= 1e9
+        && Number.isFinite(unitPrice) && unitPrice > 0 && unitPrice <= 1e9
+        && Math.abs(unitPrice - round(unitPrice)) < 1e-9, "La cantidad y precio unitario no son válidos.");
+      const unitLabel = String(line?.unitLabel || "").trim();
+      check(line.unit !== "other" || (unitLabel.length > 0 && unitLabel.length <= 32), "Describe la unidad de medida.");
+      const total = round(quantity * unitPrice);
+      check(round(line.total) === total, "El subtotal no coincide con cantidad por precio unitario.");
+      return { description, quantity, unit: line.unit, ...(line.unit === "other" ? { unitLabel } : {}), unitPrice: round(unitPrice), total };
+    });
+    check(!hasQuantityDetail, "Usa el detalle por artículos o el detalle simple, no ambos.");
+    check(round(expenseLines.reduce((sum, line) => sum + line.total, 0)) === round(p.amount),
+      "El total del egreso no coincide con la suma de los artículos.");
+  }
   if (hasQuantityDetail) {
     const quantity = Number(p.expenseQuantity);
     const unitPrice = Number(p.expenseUnitPrice);
@@ -3100,6 +3123,7 @@ async function expense(o, p) {
     classificationSource,
     concept,
     amount: round(p.amount),
+    ...(expenseLines ? { expenseLines } : {}),
     ...(hasQuantityDetail ? { expenseQuantity: Number(p.expenseQuantity), expenseUnit: p.expenseUnit, ...(p.expenseUnit === "other" ? { expenseUnitLabel: String(p.expenseUnitLabel).trim() } : {}), expenseUnitPrice: round(p.expenseUnitPrice) } : {}),
     routeId: p.routeId,
     routeName: p.routeName,
