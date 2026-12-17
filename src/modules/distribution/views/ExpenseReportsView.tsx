@@ -401,15 +401,16 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
     const detailHeaders = ['Fecha', 'Grupo', 'Categoría', 'Proveedor', 'Concepto', 'Importe (Bs)', 'Pago', 'Estado', 'Comprobante', 'Responsable', 'Origen', 'ID operación', 'Concepto original', 'Efectivo (Bs)', 'Transferencia (Bs)', 'Otro (Bs)', 'Observación']
     const detailRows = visibleExpenses.map(row => [
       row.dayKey, row.groupName || row.group || 'Histórico', row.categoryName || 'Histórico', row.supplierName || '',
-      row.expenseQuantity !== undefined ? `${row.concept} · ${row.expenseQuantity} ${row.expenseUnit === 'other' ? row.expenseUnitLabel || 'unidad' : row.expenseUnit || 'unidades'} × Bs ${Number(row.expenseUnitPrice || 0).toFixed(2)}` : row.purchaseLines?.length ? 'Compra · ' + row.purchaseLines.length + ' artículos' : row.concept,
+      row.expenseLines?.length ? `${row.concept} · ${row.expenseLines.length} artículos` : row.expenseQuantity !== undefined ? `${row.concept} · ${row.expenseQuantity} ${row.expenseUnit === 'other' ? row.expenseUnitLabel || 'unidad' : row.expenseUnit || 'unidades'} × Bs ${Number(row.expenseUnitPrice || 0).toFixed(2)}` : row.purchaseLines?.length ? 'Compra · ' + row.purchaseLines.length + ' artículos' : row.concept,
       row.amount, moneyMethod(row.paymentMethod), expensePaymentStatus(row),
       [row.purchaseReceiptType, row.purchaseReceiptNumber || row.id.slice(-8)].filter(Boolean).join(' '), workerName(row.registeredByUid, row.registeredByName), row.routeName, row.id, row.concept,
       expenseCashPaidAmount(row), expenseTransferPaidAmount(row), expenseOtherPaidAmount(row), row.note || '',
     ])
-    const itemRows = visibleExpenses.flatMap(row => (row.purchaseLines || []).map((line, index) => [
+    const itemRows = visibleExpenses.flatMap(row => (row.expenseLines || row.purchaseLines || []).map((line, index) => [
       row.dayKey, row.supplierName || '', row.purchaseReceiptNumber || row.id.slice(-8), index + 1, line.description, line.quantity,
-      line.unitLabel || line.unit, line.unitPrice, line.total, row.id, line.wasteQuantity, line.netUsableQuantity, line.note || '',
-    ]))
+      line.unitLabel || line.unit, line.unitPrice, line.total, row.id,
+      'wasteQuantity' in line ? line.wasteQuantity : '', 'netUsableQuantity' in line ? line.netUsableQuantity : '', 'note' in line ? line.note || '' : '',
+    ] as Array<string | number | null>))
     return [
       {
         name: 'Resumen de egresos',
@@ -507,8 +508,8 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
         pdfColumns: [0, 1, 2, 3, 4, 5, 6, 7, 8],
       },
       {
-        name: 'Productos por compra',
-        headers: ['Fecha', 'Proveedor', 'Comprobante', 'Línea', 'Producto', 'Cantidad', 'Unidad', 'Precio (Bs)', 'Importe (Bs)', 'ID operación', 'Merma', 'Cantidad neta', 'Observación'],
+        name: 'Artículos detallados',
+        headers: ['Fecha', 'Proveedor', 'Comprobante', 'Línea', 'Artículo', 'Cantidad', 'Unidad', 'Precio (Bs)', 'Importe (Bs)', 'ID operación', 'Merma', 'Cantidad neta', 'Observación'],
         rows: itemRows,
         pdfColumns: [0, 1, 2, 4, 5, 6, 7, 8],
       },
@@ -888,7 +889,7 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
                                 >
                                   <div>
                                     <strong>
-                                      {row.dayKey} · {row.supplierName ? row.supplierName + ' · ' : ''}{row.purchaseLines?.length ? (row.purchaseReceiptNumber || 'Compra') : row.concept}
+                                      {row.dayKey} · {row.supplierName ? row.supplierName + ' · ' : ''}{row.expenseLines?.length || row.purchaseLines?.length ? (row.purchaseReceiptNumber || row.concept) : row.concept}
                                     </strong>
                                     <p>
                                       {row.routeName} · {workerName(row.registeredByUid, row.registeredByName)} · {moneyMethod(row.paymentMethod)} · {expensePaymentStatus(row)}
@@ -902,7 +903,7 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
                                           : ''}
                                       </p>
                                     )}
-                                    {row.purchaseLines && row.purchaseLines.length > 0 && (
+                                    {(row.expenseLines?.length || row.purchaseLines?.length) ? (
                                       <div className="mt-2 grid gap-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px]">
                                         <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-2 border-b border-slate-200 pb-1 font-bold text-slate-600">
                                           <span>Producto / Insumo</span>
@@ -910,7 +911,7 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
                                           <span className="text-right">P. Unit.</span>
                                           <span className="text-right">Total</span>
                                         </div>
-                                        {row.purchaseLines.map((line, idx) => (
+                                        {(row.expenseLines || row.purchaseLines || []).map((line, idx) => (
                                           <div
                                             key={idx}
                                             className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-2 py-0.5 text-slate-800"
@@ -930,7 +931,7 @@ function GeneralExpenseReportsView(props: DistributionViewProps) {
                                           </div>
                                         ))}
                                       </div>
-                                    )}
+                                    ) : null}
                                   </div>
                                   <strong>{formatBs(row.amount)}</strong>
                                 </article>

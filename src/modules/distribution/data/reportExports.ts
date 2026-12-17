@@ -872,7 +872,7 @@ export function reportSheets(
         reportRecordName(e.routeName, "Ruta registrada"),
         reportPersonName(e.registeredByName),
         e.concept,
-        e.expenseQuantity !== undefined ? `${e.expenseQuantity} ${e.expenseUnit === 'other' ? e.expenseUnitLabel || 'otra unidad' : e.expenseUnit || 'unidades'} × Bs ${Number(e.expenseUnitPrice || 0).toFixed(2)} = Bs ${Number(e.amount).toFixed(2)}` : e.purchaseLines?.map(line => `${line.description}: ${line.quantity} ${line.unit === 'other' ? line.unitLabel || 'otra unidad' : line.unit}; unitario Bs ${line.unitPrice}; total Bs ${line.total}; merma ${line.wasteQuantity}; neto ${line.netUsableQuantity}`).join(" | ") || "",
+        e.expenseLines?.map(line => `${line.description}: ${line.quantity} ${line.unit === 'other' ? line.unitLabel || 'otra unidad' : line.unit}; unitario Bs ${line.unitPrice}; subtotal Bs ${line.total}`).join(" | ") || (e.expenseQuantity !== undefined ? `${e.expenseQuantity} ${e.expenseUnit === 'other' ? e.expenseUnitLabel || 'otra unidad' : e.expenseUnit || 'unidades'} × Bs ${Number(e.expenseUnitPrice || 0).toFixed(2)} = Bs ${Number(e.amount).toFixed(2)}` : e.purchaseLines?.map(line => `${line.description}: ${line.quantity} ${line.unit === 'other' ? line.unitLabel || 'otra unidad' : line.unit}; unitario Bs ${line.unitPrice}; total Bs ${line.total}; merma ${line.wasteQuantity}; neto ${line.netUsableQuantity}`).join(" | ")) || "",
         e.transactionKind === "supplier_payment" ? null : e.amount,
         paidByExpenseId.get(e.id) ?? 0,
         ] as Cell[]),

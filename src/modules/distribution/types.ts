@@ -616,6 +616,7 @@ export interface DistExpense extends DistBaseDoc {
   expenseUnit?: PurchaseUnit
   expenseUnitLabel?: string
   expenseUnitPrice?: number
+  expenseLines?: Array<{ description: string; quantity: number; unit: PurchaseUnit; unitLabel?: string; unitPrice: number; total: number }>
   routeId: string
   routeName: string
   registeredByUid: string
