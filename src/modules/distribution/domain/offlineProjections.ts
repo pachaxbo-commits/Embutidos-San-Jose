@@ -42,13 +42,25 @@ export function projectBalances(balances: DistBalance[], pendingSales: DistSale[
       : b.id === centralBalanceId(b.productId))
       .flatMap(s => s.lines).filter(line => line.productId === b.productId).reduce((n, line) => n + line.quantity, 0)
     const location = b.locationKind === 'route' ? `route__${b.routeId}` : (b.warehouseId && b.warehouseId !== 'central' ? `warehouse__${b.warehouseId}` : 'central')
+    const stockNotices: NonNullable<DistBalance['stockNotices']> = []
     const unavailable = lots.filter(l => l.productId === b.productId)
       .reduce((n, l) => {
         const physical = Number(l.quantities[location]) || 0
-        if (!processingCommerciallyAvailable(l) || l.quarantined || l.expiresOn && l.expiresOn < today) return n + physical
+        const notice = (quantity: number, reason: string, blocked = true) => {
+          if (quantity > 0) stockNotices.push({ lotCode: l.lotCode || l.id, quantity, reason, blocked })
+          return quantity
+        }
+        if (l.expiresOn && l.expiresOn < today) return n + notice(physical, 'Vencido el ' + l.expiresOn.split('-').reverse().join('/'))
+        if (l.quarantined) return n + notice(physical, 'En cuarentena')
+        if (!processingCommerciallyAvailable(l)) return n + notice(physical, 'Sin liberación comercial')
         const held = l.processingUnavailable?.[location]
-        return n + (location.startsWith('route__') ? 0 : originPendingQuantity(l, location)) + Number(held?.courtesy || 0) + Number(held?.repackPending || 0) + Number(held?.reviewHold || 0)
+        const reserved = (location.startsWith('route__') ? 0 : notice(originPendingQuantity(l, location), 'Origen pendiente'))
+          + notice(Number(held?.courtesy || 0), 'Reserva de cortesía')
+          + notice(Number(held?.repackPending || 0), 'Reenvasado pendiente')
+          + notice(Number(held?.reviewHold || 0), 'En revisión')
+        if (l.expiresOn === today) notice(physical - reserved, 'Vence hoy', false)
+        return n + reserved
       }, 0)
-    return { ...b, quantity: Math.max(0, b.quantity - pendingQty), availableQuantity: Math.max(0, b.quantity - pendingQty - unavailable) }
+    return { ...b, stockNotices, quantity: Math.max(0, b.quantity - pendingQty), availableQuantity: Math.max(0, b.quantity - pendingQty - unavailable) }
   })
 }

@@ -1,3 +1,4 @@
+import { boliviaDayKey } from '../domain/closureQueue'
 import type { PendingOperation } from '../data/operationQueue'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
@@ -377,7 +378,18 @@ export function useDistributionData(scope: DistributionScope): DistributionData 
   const pendingCollections = pendingCollectionsFromOperations(operations, collections)
   const pendingExpenses = pendingExpensesFromOperations(operations, expenses)
   const visibleReceivables = projectReceivables(receivables, pendingCollections)
-  const visibleBalances = projectBalances(balances, pendingSales, lots, toDayKey())
+  // La jornada comercial cambia aunque el despacho siga abierto.
+  const [stockDay, setStockDay] = useState(() => boliviaDayKey(new Date().toISOString()))
+  useEffect(() => {
+    const refresh = () => setStockDay(boliviaDayKey(new Date().toISOString()))
+    const timer = window.setInterval(refresh, 30_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+  const visibleBalances = projectBalances(balances, pendingSales, lots, stockDay)
   return {
     supportSettings,
     lots, operations, movements, transfers, claims, creditStatus, creditOverrides,
@@ -431,7 +443,7 @@ export function useRouteStock(balances: DistBalance[]) {
     const byRoute = new Map<string, DistBalance[]>()
     for (const balance of balances) {
       if (balance.locationKind !== 'route' || !balance.routeId) continue
-      if (Math.abs(Number(balance.availableQuantity ?? balance.quantity) || 0) < 0.001) continue
+      if (Math.abs(Number(balance.quantity) || 0) < 0.001) continue
       const list = byRoute.get(balance.routeId) ?? []
       list.push(balance)
       byRoute.set(balance.routeId, list)

@@ -1,3 +1,5 @@
+import { StockDetails } from './StockDetails'
+import { centralBalanceId, routeBalanceId } from '../domain/engine'
 import { submitOperation } from '../data/operationQueue'
 import type { DistCreditStatus } from '../types'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -254,7 +256,11 @@ export function SellView({ session, data }: DistributionViewProps) {
   // permite reintentar la sincronizacion sin crear una venta nueva.
   const operationIdRef = useRef<string | null>(null)
 
-  const activeProducts = useMemo(() => data.products.filter((product) => product.active !== false && (availableStock.get(product.id) ?? 0) > 0), [data.products, availableStock])
+  const stockDetails = useMemo(() => new Map(data.balances
+    .filter(b => b.quantity > 0 && b.stockNotices?.length && b.id === (isDistributor ? routeBalanceId(routeId, b.productId) : centralBalanceId(b.productId)))
+    .map(b => [b.productId, b])), [data.balances, isDistributor, routeId])
+  const activeProducts = useMemo(() => data.products.filter(product => product.active !== false &&
+    ((availableStock.get(product.id) ?? 0) > 0 || stockDetails.has(product.id))), [data.products, availableStock, stockDetails])
   const historySales = useMemo(() => { const term = historySearch.trim().toLowerCase(); return data.sales.filter(sale => historyKind === 'all' || (historyKind === 'courtesy' ? sale.saleKind === 'courtesy' : sale.saleKind !== 'courtesy')).filter(sale => !term || [sale.customerName, sale.sellerName, sale.routeName, ...sale.lines.map(line => line.productNameSnapshot)].join(' ').toLowerCase().includes(term)).sort((a,b) => b.createdAt.localeCompare(a.createdAt)) }, [data.sales, historySearch, historyKind])
 
   const filteredProducts = useMemo(() => {
@@ -914,6 +920,7 @@ export function SellView({ session, data }: DistributionViewProps) {
               <button
                 key={product.id}
                 type="button"
+                disabled={stock <= 0}
                 onClick={() => openProduct(product)}
                 className="flex min-h-[116px] w-full min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-left shadow-sm transition active:scale-[0.99] active:bg-slate-50"
               >
@@ -923,9 +930,10 @@ export function SellView({ session, data }: DistributionViewProps) {
                   {getProductPresentation(product) && (
                     <span className="block text-[10px] font-semibold text-slate-500">{getProductPresentation(product)}</span>
                   )}
+                  <StockDetails balance={stockDetails.get(product.id)} />
                   <span className="flex flex-wrap items-end justify-between gap-1">
                     <span className={`text-[10px] font-bold tabular-nums ${stock > 0 ? 'text-slate-500' : 'text-rose-600'}`}>
-                      {stock > 0 ? `${formatQty(stock, product.unitType)} disponibles` : 'Sin existencia'}
+                      {stock > 0 ? `${formatQty(stock, product.unitType)} disponibles` : 'Sin disponibilidad'}
                     </span>
                     <span className="text-xs font-black tabular-nums" style={{ color: 'var(--primary)' }}>
                     {formatBs(product.referencePrice)}

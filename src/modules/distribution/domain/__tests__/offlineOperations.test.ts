@@ -50,4 +50,17 @@ const queuedExpense = op('e1', 'expense', 'queued', { amount: 12, concept: 'prue
 check(pendingExpensesFromOperations([queuedExpense], [] as DistExpense[])[0].pendingConfirmation === true, 'gasto queued aparece como pendiente local')
 check(pendingExpensesFromOperations([op('er', 'expense', 'rejected', { amount: 12 })], [] as DistExpense[]).length === 0, 'gasto rechazado desaparece de la proyección local')
 
+const load = { productId: 'ham', routeId: 'r', locationKind: 'route', quantity: 2, unitType: 'package' } as DistBalance
+const batches = ['2026-12-27', '2027-01-07'].map((expiresOn, i) => ({
+  productId: 'ham', expiresOn, lotCode: String(i), quantities: { route__r: 1, route__other: 8 },
+} as unknown as DistLot))
+const onDay = (day: string) => projectBalances([load], [], batches, day)[0]
+const first = onDay('2026-12-27')
+check(first.availableQuantity === 2 && first.stockNotices?.[0].blocked === false, 'el día de vencimiento avisa sin bloquear')
+const next = onDay('2026-12-28')
+check(next.quantity === 2 && next.availableQuantity === 1 && next.stockNotices?.[0].reason === 'Vencido el 27/12/2026' && next.stockNotices[0].quantity === 1, 'ruta abierta conserva dos físicos y explica un vencido de la misma ruta')
+check(onDay('2027-01-08').availableQuantity === 0 && onDay('2027-01-08').stockNotices?.length === 2, 'carga totalmente vencida conserva ambos motivos')
+const isolated = projectBalances([load], [], [{ ...batches[0], quarantined: true }, { ...batches[1], productId: 'other', quarantined: true }], '2026-12-28')[0]
+check(isolated.availableQuantity === 1 && isolated.stockNotices?.length === 1, 'no duplica bloqueos ni mezcla productos')
+
 console.log(`OK: ${passed} pruebas offline`)
