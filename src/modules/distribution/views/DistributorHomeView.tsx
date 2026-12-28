@@ -1,8 +1,9 @@
+import { RouteStockRow } from './StockDetails'
 import { useEffect, useMemo, useState } from 'react'
 import { ClipboardList, HandCoins, ShoppingCart, Wallet } from 'lucide-react'
 import { Screen } from '../../../components/ui/Screen'
 import { computeMoneySummary, computeSoldKilograms, computeSoldPackages, round2 } from '../domain/engine'
-import { KpiCard, SectionCard, formatBs, formatQty } from './shared'
+import { KpiCard, SectionCard, formatBs } from './shared'
 import type { ModuleId } from '../../../config/appConfig'
 import type { DistributionViewProps } from './DistributionApp'
 import { subscribeDispatchSettlementSales } from '../data/distributionRepository'
@@ -53,7 +54,7 @@ export function DistributorHomeView({
     () =>
       data.balances
         .filter((balance) => balance.locationKind === 'route' && balance.routeId === session.routeId)
-        .filter((balance) => Math.abs(Number(balance.quantity) || 0) > 0.001),
+        .filter((balance) => Math.abs(Number(balance.quantity) || 0) >= 0.001),
     [data.balances, session.routeId],
   )
 
@@ -108,12 +109,7 @@ export function DistributorHomeView({
           ) : (
             <div className="grid gap-1.5">
               {routeStock.map((balance) => (
-                <div key={balance.id} className="flex min-w-0 items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3 py-2">
-                  <span className="min-w-0 break-words text-xs font-bold text-slate-800">{balance.productName}</span>
-                  <span className="shrink-0 text-sm font-black tabular-nums text-slate-900">
-                    {formatQty(balance.quantity, balance.unitType)}
-                  </span>
-                </div>
+                <RouteStockRow key={balance.id} balance={balance} />
               ))}
             </div>
           )}

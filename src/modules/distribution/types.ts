@@ -163,6 +163,8 @@ export interface DistCustomer {
 
 /** Saldo cacheado por ubicacion. Se mantiene con increment() atomico. */
 export interface DistBalance {
+  /** Solo en la proyección local, por ubicación y lote. */
+  stockNotices?: { lotCode: string; quantity: number; reason: string; blocked: boolean }[]
   availableQuantity?: number
   warehouseId?: string
   id: string

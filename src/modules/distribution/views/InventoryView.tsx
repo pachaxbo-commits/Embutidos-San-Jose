@@ -1,3 +1,4 @@
+import { RouteStockRow } from './StockDetails'
 import { LotReconciliation } from './LotReconciliation'
 import { LotsAndHistory } from './LotsAndHistory'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -9,7 +10,7 @@ import { ChoiceButton, ChoiceModal } from '../../../components/ui/ChoiceModal'
 import { EmptyBlock, Screen } from '../../../components/ui/Screen'
 import { round2, toDayKey } from '../domain/engine'
 import { loadLotsByProduct, loadProcessingReportPage, loadProcessingReservationsForLot, loadProductLocationBalance, loadProductMovementPage, newOperationId, registerAdjustment, registerIntake, requestAdjustment, resetInventoryProductOrder, reviewAdjustmentRequest, saveInventoryProductOrder, searchLotsByCode, subscribeMovementsByDayKeys, warehouseBalanceId, type ProcessingReportCursor, type ProductMovementCursor } from '../data/distributionRepository'
-import { useRouteStock, useStockIndex } from '../state/useDistributionStore'
+import { useRouteStock } from '../state/useDistributionStore'
 import { PrimaryButton, SecondaryButton, SectionCard, formatQty } from './shared'
 import type { DistributionViewProps } from './DistributionApp'
 import type { DistLot, DistProduct, DistStockMovement } from '../types'
@@ -155,10 +156,11 @@ export function InventoryView({ session, data, onOpenReservation, onOpenProcessi
   const [reservationLookupError, setReservationLookupError] = useState('')
   const [reservationLookupErrorLotId, setReservationLookupErrorLotId] = useState('')
 
-  const { route } = useStockIndex(data.balances, session.routeId)
+
   const central = new Map(data.products.map(p => [p.id, data.balances.find(b => b.id === warehouseBalanceId(warehouseId, p.id))?.quantity || 0]))
   const warehouseName = data.warehouses.find(w => w.id === warehouseId)?.name || 'Almacén central'
   const routeStock = useRouteStock(data.balances)
+  const route = routeStock.get(session.routeId ?? '') ?? []
   const warehouseLocation = warehouseId === 'central' ? 'central' : `warehouse__${warehouseId}`
   const locationName = (location?: string) => {
     if (!location) return 'Salida de inventario'
@@ -910,23 +912,11 @@ export function InventoryView({ session, data, onOpenReservation, onOpenProcessi
           <div className="grid w-full min-w-0 gap-3">
             {isDistributor ? (
               <SectionCard title="Mi carga actual">
-                {[...route.entries()].filter(([, quantity]) => Math.abs(quantity) > 0.001).length === 0 ? (
+                {route.length === 0 ? (
                   <EmptyBlock title="Sin carga activa" description="Almacen todavia no registro tu despacho de hoy." />
                 ) : (
                   <div className="grid gap-1.5">
-                    {[...route.entries()]
-                      .filter(([, quantity]) => Math.abs(quantity) > 0.001)
-                      .map(([productId, quantity]) => {
-                        const product = data.products.find((item) => item.id === productId)
-                        return (
-                          <div key={productId} className="flex min-w-0 items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3 py-2">
-                            <span className="min-w-0 break-words text-xs font-bold text-slate-800">{product?.name ?? 'Producto de registro anterior'}</span>
-                            <span className="shrink-0 text-sm font-black tabular-nums text-slate-900">
-                              {formatQty(quantity, product?.unitType ?? 'unit')}
-                            </span>
-                          </div>
-                        )
-                      })}
+                    {route.map(balance => <RouteStockRow key={balance.id} balance={balance} />)}
                   </div>
                 )}
               </SectionCard>
@@ -937,12 +927,7 @@ export function InventoryView({ session, data, onOpenReservation, onOpenProcessi
                 <SectionCard key={routeId} title={visibleRecordText(data.routes.find((item) => item.id === routeId)?.name, 'Ruta de registro anterior')}>
                   <div className="grid gap-1.5">
                     {balances.map((balance) => (
-                      <div key={balance.id} className="flex min-w-0 items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3 py-2">
-                        <span className="min-w-0 break-words text-xs font-bold text-slate-800">{balance.productName}</span>
-                        <span className="shrink-0 text-sm font-black tabular-nums text-slate-900">
-                          {formatQty(balance.quantity, balance.unitType)}
-                        </span>
-                      </div>
+                      <RouteStockRow key={balance.id} balance={balance} />
                     ))}
                   </div>
                 </SectionCard>
