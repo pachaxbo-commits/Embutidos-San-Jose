@@ -82,4 +82,12 @@ const sellerRows = computeSellerBreakdown([{ ...routeSale, voidedAt: '2026-10-28
 assert.equal(sellerRows.find(row => row.sellerUid === 'seller-a')?.expectedCash, 10, 'seller keeps responsibility for the original route receipt')
 assert.equal(sellerRows.find(row => row.sellerUid === 'admin-1')?.expectedCash, -10, 'refund is assigned to the responsible administrator')
 
+const unpaid = { ...routeSale, voidedAt: sameDaySale.voidedAt, derivedVoid: { cashAction: 'not_collected' as const, cashReceiptSnapshot: snapshot(0, 0) } }
+assert.equal(computeMoneySummary([unpaid], [], [], []).expectedCash, 0, 'anulación sin cobro no deja efectivo en ruta')
+const paid = { ...unpaid, derivedVoid: { cashAction: 'route_refund' as const, cashReceiptSnapshot: snapshot(10, 0) } }
+const returned = { ...adminRefund, saleId: paid.id, routeId: paid.routeId, cashMovementRouteId: paid.routeId, cashMovementResponsibleUid: paid.sellerUid }
+const balanced = computeSellerBreakdown([paid], [], [], [returned])
+assert.equal(balanced.find(row => row.sellerUid === paid.sellerUid)?.expectedCash, 0, 'devolución en ruta compensa el cobro del vendedor')
+assert.equal(balanced.some(row => row.sellerUid === 'admin-1'), false, 'confirmar como administrador no mueve la caja de administración')
+
 console.log('PASS cash movement reconciliation: same/later day, QR, mixed, partial, pending, corrected split, responsible route and seller attribution')

@@ -455,6 +455,21 @@ try {
   process.env.FUNCTIONS_EMULATOR = 'true'
   process.env.SANJOSE_DERIVED_SALES_EMULATOR_TEST = 'true'
   await command(ids.admin, 'dispatch', { warehouseId: 'central', routeId: closeClaimRoute, routeName: 'QA claim close', distributorUid: closeClaimSeller, distributorName: 'QA Claim Close Seller', lines: [{ productId: closeClaimProduct, productName: 'QA claim close', unitType: 'package', quantity: 2, normalQuantity: 2, dispatchMerma: 0, allocationsRequested: [{ lotId: closeClaimLot, quantity: 2 }] }] }, closeClaimDispatchId)
+  await root.collection('distProducts').doc(closeClaimProduct).update({ referencePrice: 46 })
+  for (const cashAction of ['not_collected', 'route_refund', 'admin_refund']) {
+    const saleId = prefix + '-cash-' + cashAction
+    await command(closeClaimSeller, 'sale', salePayload({ role: 'distributor', routeId: closeClaimRoute, dispatchId: closeClaimDispatchId, lines: [{ productId: closeClaimProduct, quantity: 1, actualUnitPrice: 46 }], cashAmount: 46 }), saleId)
+    const payload = { saleId, reason: 'Registro por error en ruta', voidScenario: 'recorded_in_error_never_delivered', physicalCustodyConfirmed: true, custodyLocation: 'route__' + closeClaimRoute, physicalCustodyNote: 'Paquete bajo custodia en ruta', cashAction, confirmedCashAmount: 46, cashRefundAmount: cashAction === 'not_collected' ? 0 : 46 }
+    await command(ids.admin, 'voidSale', { ...payload, confirmedCashAmount: 45 }, saleId + '-stale', 'rejected')
+    await command(ids.admin, 'voidSale', { ...payload, cashRefundAmount: 1 }, saleId + '-wrong', 'rejected')
+    await command(ids.admin, 'voidSale', payload, saleId + '-void')
+    const saved = await read('distSales', saleId)
+    const refund = await read('distClaims', saleId + '-void')
+    assert.equal(saved.derivedVoid.cashReceiptSnapshot.cashAmount, payload.cashRefundAmount)
+    if (cashAction === 'not_collected') assert.ok(!refund)
+    else assert.equal(refund.cashMovementResponsibleUid, cashAction === 'route_refund' ? closeClaimSeller : ids.admin)
+  }
+  await root.collection('distProducts').doc(closeClaimProduct).update({ referencePrice: 10 })
   const closeClaimSaleId = `${prefix}-claim-close-sale`
   await command(closeClaimSeller, 'sale', salePayload({ role: 'distributor', routeId: closeClaimRoute, dispatchId: closeClaimDispatchId, lines: [{ productId: closeClaimProduct, quantity: 1, actualUnitPrice: 10 }], cashAmount: 10 }), closeClaimSaleId)
   delete process.env.SANJOSE_DERIVED_SALES_EMULATOR_TEST
@@ -476,7 +491,7 @@ try {
   pass(closeClaimClosure.derivedClaimQuarantineReceipts[0].claimId === closeClaimId && closeClaimClosure.products[0].actualReturn === 1 && closeClaimClosure.products[0].shortage === 0, 'el cierre separa el retorno normal de la devolución en cuarentena y no la imputa como faltante')
   await command(ids.admin, 'closure', { closure: { dispatchId: closeClaimDispatchId, physicalCashDeclared: 0 } }, `${prefix}-claim-close-finalize`)
   const closeClaimFinal = await read('distClosures', `closure_${closeClaimDispatchId}`)
-  pass(closeClaimFinal.status === 'closed' && closeClaimFinal.cashSales === 10 && closeClaimFinal.claimCash === -10 && closeClaimFinal.expectedCash === 0 && (await read('distClaims', closeClaimId)).cashOut === 10, 'cierre conserva venta y devolución como movimientos compensados sin segundo reembolso')
+  pass(closeClaimFinal.status === 'closed' && closeClaimFinal.cashSales === 10 && closeClaimFinal.voidedCashReceipts === 92 && closeClaimFinal.claimCash === -56 && closeClaimFinal.expectedCash === 46 && closeClaimFinal.cashDifference === -46 && (await read('distClaims', closeClaimId)).cashOut === 10, 'solo el reembolso desde Administración conserva los Bs 46 en la caja de ruta')
   const closeClaimReopenId = `${prefix}-claim-close-reopen`
   const closeClaimReopen = await command(ids.admin, 'reopen', { closureId: `closure_${closeClaimDispatchId}`, reason: 'QA reapertura compatible de devolución en cuarentena' }, closeClaimReopenId)
   const closeClaimAfterReopen = await read('distClaims', closeClaimId)

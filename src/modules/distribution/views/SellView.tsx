@@ -198,7 +198,7 @@ export function SellView({ session, data }: DistributionViewProps) {
   const [voidReason, setVoidReason] = useState('')
   const [voidScenario, setVoidScenario] = useState<'recorded_in_error_never_delivered' | 'delivered_then_returned' | ''>('')
   const [voidCustodyConfirmed, setVoidCustodyConfirmed] = useState(false)
-  const [voidCashRefundConfirmed, setVoidCashRefundConfirmed] = useState(false)
+  const [cashAction, setCashAction] = useState<'' | 'not_collected' | 'route_refund' | 'admin_refund'>('')
   const [voidQrRefundConfirmed, setVoidQrRefundConfirmed] = useState(false)
   const [voidQrRefundReference, setVoidQrRefundReference] = useState('')
   const [auditInspectingSale, setAuditInspectingSale] = useState<DistSale | null>(null)
@@ -846,9 +846,9 @@ export function SellView({ session, data }: DistributionViewProps) {
       setError('La anulación directa es solo para una venta registrada por error y nunca entregada. Si fue entregada y luego volvió, registra el reclamo/devolución física.'); return
     }
     if (derived && (session.role !== 'admin' || !voidCustodyConfirmed || voidReason.trim().length < 10
-      || (voidCashAmount > 0 && !voidCashRefundConfirmed)
+      || (voidCashAmount > 0 && !cashAction)
       || (voidQrAmount > 0 && (!voidQrRefundConfirmed || voidQrRefundReference.trim().length < 8)))) {
-      setError('Para anular sachets, Administración debe confirmar custodia, reembolsos en efectivo y la referencia bancaria de cualquier devolución QR.'); return
+      setError('Confirma la custodia del producto, qué ocurrió con el efectivo y la referencia si hubo devolución QR.'); return
     }
     setIsSubmitting(true)
     try {
@@ -857,7 +857,9 @@ export function SellView({ session, data }: DistributionViewProps) {
         physicalCustodyConfirmed: voidCustodyConfirmed,
         custodyLocation: voidTarget.sourceLocation === 'route' ? `route__${voidTarget.routeId}` : 'central',
         physicalCustodyNote: voidReason.trim(),
-        cashRefundAmount: voidCashAmount,
+        cashAction: cashAction || 'none',
+        confirmedCashAmount: voidCashAmount,
+        cashRefundAmount: cashAction === 'not_collected' ? 0 : voidCashAmount,
         qrRefundAmount: voidQrAmount,
         qrRefundConfirmed: voidQrRefundConfirmed,
         qrRefundReference: voidQrRefundReference.trim(),
@@ -866,7 +868,7 @@ export function SellView({ session, data }: DistributionViewProps) {
       setVoidReason('')
       setVoidScenario('')
       setVoidCustodyConfirmed(false)
-      setVoidCashRefundConfirmed(false)
+      setCashAction('')
       setVoidQrRefundConfirmed(false)
       setVoidQrRefundReference('')
       setCorrectionSuccessMessage('Venta anulada correctamente. Los productos volvieron al stock de origen.')
@@ -1524,7 +1526,7 @@ export function SellView({ session, data }: DistributionViewProps) {
                         setVoidReason('')
                         setVoidScenario('')
                         setVoidCustodyConfirmed(false)
-                        setVoidCashRefundConfirmed(false)
+                        setCashAction('')
                         setVoidQrRefundConfirmed(false)
                         setVoidQrRefundReference('')
                         setError(null)
@@ -1542,15 +1544,15 @@ export function SellView({ session, data }: DistributionViewProps) {
 
       <Modal
         isOpen={Boolean(voidTarget)}
-        onClose={() => { if (!isSubmitting) { setVoidTarget(null); setVoidReason(''); setVoidScenario(''); setVoidCustodyConfirmed(false); setVoidCashRefundConfirmed(false); setVoidQrRefundConfirmed(false); setVoidQrRefundReference(''); setError(null) } }}
+        onClose={() => { if (!isSubmitting) { setVoidTarget(null); setVoidReason(''); setVoidScenario(''); setVoidCustodyConfirmed(false); setCashAction(''); setVoidQrRefundConfirmed(false); setVoidQrRefundReference(''); setError(null) } }}
         title="Anular venta completa"
         subtitle="Esta acción queda registrada y no elimina el historial."
         footer={
           <div className="grid w-full grid-cols-2 gap-2">
-            <SecondaryButton disabled={isSubmitting} onClick={() => { setVoidTarget(null); setVoidReason(''); setVoidScenario(''); setVoidCustodyConfirmed(false); setVoidCashRefundConfirmed(false); setVoidQrRefundConfirmed(false); setVoidQrRefundReference(''); setError(null) }}>
+            <SecondaryButton disabled={isSubmitting} onClick={() => { setVoidTarget(null); setVoidReason(''); setVoidScenario(''); setVoidCustodyConfirmed(false); setCashAction(''); setVoidQrRefundConfirmed(false); setVoidQrRefundReference(''); setError(null) }}>
               Volver
             </SecondaryButton>
-            <PrimaryButton disabled={isSubmitting || !voidReason.trim() || Boolean(voidTarget && (voidSnapshot?.lines || voidTarget.lines || []).some(line => line.allocations?.some(allocation => allocation.processingAllocation)) && (session.role !== 'admin' || voidScenario !== 'recorded_in_error_never_delivered' || !voidCustodyConfirmed || voidReason.trim().length < 10 || (voidCashAmount > 0 && !voidCashRefundConfirmed) || (voidQrAmount > 0 && (!voidQrRefundConfirmed || voidQrRefundReference.trim().length < 8))))} onClick={() => void submitVoid()}>
+            <PrimaryButton disabled={isSubmitting || !voidReason.trim() || Boolean(voidTarget && (voidSnapshot?.lines || voidTarget.lines || []).some(line => line.allocations?.some(allocation => allocation.processingAllocation)) && (session.role !== 'admin' || voidScenario !== 'recorded_in_error_never_delivered' || !voidCustodyConfirmed || voidReason.trim().length < 10 || (voidCashAmount > 0 && !cashAction) || (voidQrAmount > 0 && (!voidQrRefundConfirmed || voidQrRefundReference.trim().length < 8))))} onClick={() => void submitVoid()}>
               {isSubmitting ? 'Anulando...' : 'Confirmar anulación'}
             </PrimaryButton>
           </div>
@@ -1570,11 +1572,29 @@ export function SellView({ session, data }: DistributionViewProps) {
             </div>
             {(voidSnapshot?.lines || voidTarget.lines || []).some(line => line.allocations?.some(allocation => allocation.processingAllocation)) && (
               <div className="grid gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-                <b>Anulación de sachets: sólo si el producto sigue bajo custodia del negocio</b>
+                <b>Anulación de productos procesados: sólo si el producto sigue bajo custodia del negocio</b>
                 <Field label="Qué ocurrió con esta venta"><select className="min-h-11 w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm" value={voidScenario} onChange={event => { setVoidScenario(event.target.value as typeof voidScenario); setError(null) }}><option value="">Selecciona el caso</option><option value="recorded_in_error_never_delivered">Registrada por error; nunca fue entregada</option><option value="delivered_then_returned">Fue entregada y luego devuelta físicamente</option></select></Field>
                 {voidScenario === 'delivered_then_returned' && <p role="status" className="rounded-lg border border-amber-400 bg-white p-2 text-xs font-bold">No la anules aquí. Registra el reclamo/devolución física en el flujo existente; si ya existe un reclamo, el servidor impedirá un segundo reembolso.</p>}
                 <label className="flex items-start gap-2"><input type="checkbox" checked={voidCustodyConfirmed} onChange={event => setVoidCustodyConfirmed(event.target.checked)} /><span>Administración verificó físicamente los paquetes en {voidTarget.sourceLocation === 'route' ? `la ruta ${voidTarget.routeName}` : 'Almacén central'}.</span></label>
-                {voidCashAmount > 0 && <label className="flex items-start gap-2"><input type="checkbox" checked={voidCashRefundConfirmed} onChange={event => setVoidCashRefundConfirmed(event.target.checked)} /><span>Se devolvieron Bs {voidCashAmount.toFixed(2)} en efectivo. Si el dinero no se devolvió, no confirmes la anulación.</span></label>}
+                {voidCashAmount > 0 && (
+                  <Field label={`¿Qué pasó con los Bs ${voidCashAmount.toFixed(2)} en efectivo?`} required>
+                    <select className="min-h-11 w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm" value={cashAction}
+                      onChange={event => setCashAction(event.target.value as typeof cashAction)}>
+                      <option value="">Selecciona lo que ocurrió</option>
+                      <option value="not_collected">Nunca se cobró el efectivo</option>
+                      {voidTarget.sourceLocation === 'route' && voidTarget.dispatchId && !voidQrAmount &&
+                        <option value="route_refund">El vendedor cobró y devolvió el efectivo en ruta</option>}
+                      <option value="admin_refund">Administración devolvió el efectivo de su caja</option>
+                    </select>
+                    <span className="mt-1 block text-xs font-bold">
+                      {cashAction === 'not_collected' ? 'Se anula sin registrar entrada ni salida de efectivo.'
+                        : cashAction === 'route_refund' ? 'El cobro y la devolución se compensan en la misma ruta.'
+                        : cashAction === 'admin_refund' && voidTarget.sourceLocation === 'route'
+                          ? 'La ruta deberá entregar el importe cobrado. La devolución se descontará de Administración.'
+                          : 'Si se cobró y aún no se devolvió, no confirmes la anulación.'}
+                    </span>
+                  </Field>
+                )}
                 {voidQrAmount > 0 && <><p className="font-bold">La devolución QR requiere que el pago original esté verificado y que Administración confirme el retorno bancario con su referencia.</p><label className="flex items-start gap-2"><input type="checkbox" checked={voidQrRefundConfirmed} onChange={event => setVoidQrRefundConfirmed(event.target.checked)} /><span>Confirmo que se devolvieron Bs {voidQrAmount.toFixed(2)} por QR.</span></label><Field label="Referencia bancaria de devolución QR" required><TextInput maxLength={120} value={voidQrRefundReference} onChange={event => setVoidQrRefundReference(event.target.value)} placeholder="Referencia de la devolución" /></Field></>}
                 {session.role !== 'admin' && <p className="font-bold">La confirmación de custodia está reservada a Administración.</p>}
               </div>

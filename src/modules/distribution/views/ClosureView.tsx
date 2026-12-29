@@ -489,7 +489,7 @@ export function ClosureView({ session, data }: DistributionViewProps) {
     setReceiptModalProductId(null)
   }
 
-  const routeCashClaims = data.claims.filter(c => cashMovementRouteId(c) === dispatchRoute && (c.createdAt >= dispatchCreated || (c.dayKey || toDayKey(new Date(c.createdAt))) === dispatchDay))
+  const routeCashClaims = data.claims.filter(c => cashMovementRouteId(c) === dispatchRoute && (!c.isDerivedSaleVoid || c.dispatchId === dispatchKey) && (c.createdAt >= dispatchCreated || (c.dayKey || toDayKey(new Date(c.createdAt))) === dispatchDay))
   const moneySummary = computeMoneySummary(routeSales, routeCollections, routeExpenses, routeCashClaims)
   const calculatedMoney = moneySummary
   const preservingHistoricalMoney = Boolean(existingClosure?.preserveFinancialSnapshot && ['reopened', 'warehouse_done'].includes(existingClosure.status))
@@ -527,7 +527,7 @@ export function ClosureView({ session, data }: DistributionViewProps) {
     const expenses = data.expenses
       .filter(e => e.dayKey === adminDayKey && (matchesRoute(e.routeId, 'administracion') || !e.routeId) && !e.voided)
     const claims = data.claims
-      .filter(c => c.dayKey === adminDayKey && (matchesRoute(cashMovementRouteId(c), 'administracion') || c.isDerivedSaleVoid === true))
+      .filter(c => c.dayKey === adminDayKey && matchesRoute(cashMovementRouteId(c), 'administracion'))
     return computeMoneySummary(sales, collections, expenses, claims)
   }, [data.sales, data.collections, data.expenses, data.claims, adminDayKey, session.uid])
 
