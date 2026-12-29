@@ -2241,16 +2241,40 @@ async function voidDerivedSale(o, p, sale) {
     check(!closures.some(row => (row.closureType === 'admin' || isAdministrationRouteId(row.routeId)) && row.status === 'closed'),
       'La caja de Administración ya fue cerrada para la jornada de esta venta. Requiere una rectificación administrativa posterior al cierre.');
   }
-  // Derived-sale refunds are paid from Administration's cashbox on the day
+  const saleSnapshot = sale.effectiveSnapshot && typeof sale.effectiveSnapshot === 'object' ? sale.effectiveSnapshot : sale;
+  const cashAmount = round(Number(saleSnapshot.cashAmount ?? sale.cashAmount) || 0);
+  const cashRefundAmount = round(Number(p.cashRefundAmount || 0));
+  const onRoute = sale.sourceLocation === 'route';
+  // Legacy central sales already required a full refund. Older route clients
+  // could not distinguish which cashbox paid, so require a fresh selection.
+  const cashAction = p.cashAction ?? (cashAmount && !onRoute ? 'admin_refund' : 'none');
+  if (cashAmount > 0) {
+    check(['not_collected', 'admin_refund', 'route_refund'].includes(cashAction),
+      'Actualiza la aplicación y confirma si hubo cobro y qué caja devolvió el efectivo.');
+    check(p.confirmedCashAmount === undefined && !onRoute && !p.cashAction ||
+      p.confirmedCashAmount === cashAmount, 'El importe cambió. Revisa el efectivo de la venta antes de anular.');
+  } else check(cashAction === 'none', 'La venta no registra efectivo.');
+  const routeRefund = cashAction === 'route_refund';
+  const cashReceived = cashAction === 'not_collected' ? 0 : cashAmount;
+  check(cashRefundAmount === cashReceived && (cashAction !== 'not_collected' || p.cashRefundAmount === 0),
+    'El reembolso debe coincidir con el efectivo realmente cobrado.');
+  if (routeRefund) {
+    check(onRoute && sale.dispatchId && sale.routeId && sale.sellerUid && !isAdministrationRouteId(sale.routeId)
+      && !Number(saleSnapshot.qrAmount ?? sale.qrAmount), 'Revisa la ruta y el medio del reembolso.');
+    const dispatch = await o.read('distDispatches', sale.dispatchId);
+    check(dispatch.routeId === sale.routeId && dispatch.distributorUid === sale.sellerUid,
+      'El vendedor no coincide con el despacho que devuelve el efectivo.');
+  }
+  // Refunds from Administration are paid from Administration's cashbox on the day
   // the void is executed, which can differ from the sale's original day.
   // Read this inside the same transaction as closure() so a concurrent close
   // and refund serialize instead of writing incompatible cash snapshots.
-  const refundDay = o.today;
-  const refundClosures = await o.query('distClosures', 'dayKey', refundDay);
-  check(!refundClosures.some(row => (row.closureType === 'admin' || isAdministrationRouteId(row.routeId)) && row.status === 'closed'),
-    'La caja de Administración ya está cerrada para hoy. No se puede registrar el reembolso; requiere el procedimiento autorizado de rectificación de caja.');
-  const saleSnapshot = sale.effectiveSnapshot && typeof sale.effectiveSnapshot === 'object' ? sale.effectiveSnapshot : sale;
   const rawQrAmount = saleSnapshot.qrAmount;
+  if (cashAction === 'admin_refund' || Number(rawQrAmount ?? sale.qrAmount) > 0) {
+    const refundClosures = await o.query('distClosures', 'dayKey', o.today);
+    check(!refundClosures.some(row => (row.closureType === 'admin' || isAdministrationRouteId(row.routeId)) && row.status === 'closed'),
+      'La caja de Administración ya está cerrada para hoy. No se puede registrar el reembolso; requiere el procedimiento autorizado de rectificación de caja.');
+  }
   const qrRefundAmount = round(typeof rawQrAmount === 'number' && Number.isFinite(rawQrAmount) ? rawQrAmount : Number(sale.qrAmount || 0));
   const qrVerifications = await o.query('distQrVerifications', 'sourceId', sale.id);
   if (qrRefundAmount > 0) {
@@ -2276,15 +2300,9 @@ async function voidDerivedSale(o, p, sale) {
   const receipt = await o.read('distReceivables', sale.id);
   check(!receipt || Number(receipt.paidAmount || 0) === 0,
     'El crédito ya tiene abonos. No se puede anular ni revertir esos pagos mediante el flujo de anulación.');
-  const cashAmount = round(Number(saleSnapshot.cashAmount ?? sale.cashAmount) || 0);
   const qrAmount = round(Number(saleSnapshot.qrAmount ?? sale.qrAmount) || 0);
   const creditAmount = round(Number(saleSnapshot.creditAmount ?? sale.creditAmount) || 0);
   const saleTotal = round(Number(saleSnapshot.total ?? sale.total) || 0);
-  const cashRefundAmount = round(Number(p.cashRefundAmount || 0));
-  check(cashRefundAmount === cashAmount,
-    cashAmount > 0
-      ? `Confirma el reembolso físico exacto de Bs ${cashAmount.toFixed(2)} para anular esta venta.`
-      : 'El monto de reembolso declarado no coincide con el pago original.');
   const expectedPackages = snapshot.lines.flatMap(line => line.allocations.map(allocation => ({ productId: line.productId, allocation })))
   check(expectedPackages.length > 0, 'La venta no contiene segmentos recuperables.');
   for (const { productId, allocation } of expectedPackages) {
@@ -2322,24 +2340,26 @@ async function voidDerivedSale(o, p, sale) {
     stockDeltas: [...returnedByProduct].map(([productId, row]) => ({ productId, quantity: -row.quantity, allocations: row.allocations })),
     moneyDelta: -saleTotal, creditDelta: -creditAmount,
     physicalCustodyConfirmed: true, custodyLocation: loc, custodyNote: String(p.physicalCustodyNote).trim(), cashRefundAmount,
-    cashReceiptSnapshot: { cashAmount, qrAmount, paymentKind: saleSnapshot.paymentKind || sale.paymentKind || '', saleDayKey: sale.dayKey || '', saleCreatedAt: sale.createdAt || '', sellerUid: sale.sellerUid || '', sellerName: sale.sellerName || '', sourceRevision: Number(sale.revision || 0) },
+    cashAction, cashReceiptSnapshot: { cashAmount: cashReceived, qrAmount, paymentKind: saleSnapshot.paymentKind || sale.paymentKind || '', saleDayKey: sale.dayKey || '', saleCreatedAt: sale.createdAt || '', sellerUid: sale.sellerUid || '', sellerName: sale.sellerName || '', sourceRevision: Number(sale.revision || 0) },
     correctedByName: o.member.displayName || o.actor };
   o.put('distSaleCorrections', o.id, correction);
   o.put('distSales', sale.id, { ...sale, effectiveSnapshot: correction.corrected, latestCorrectionId: o.id,
     editedAt: o.now, editedBy: o.actor, editReason: reason, voidedAt: o.now, voidedBy: o.actor,
     voidedByName: o.member.displayName || o.actor, voidReason: reason, revision: correction.revision,
     derivedVoid: { correctionId: o.id, voidScenario: p.voidScenario, custodyLocation: loc, custodyConfirmedBy: o.actor, custodyConfirmedByName: o.member.displayName || o.actor,
-      custodyConfirmedAt: o.now, custodyNote: correction.custodyNote, cashRefundAmount, cashReceiptSnapshot: correction.cashReceiptSnapshot } });
+      custodyConfirmedAt: o.now, custodyNote: correction.custodyNote, cashAction, cashRefundAmount, cashReceiptSnapshot: correction.cashReceiptSnapshot } });
   // Dedicated cash-out record for closure cash reconciliation. It is deliberately
   // excluded from sales adjustments/profit: the sale itself is voided above.
   if (cashRefundAmount > 0 || qrRefundAmount > 0) o.put('distClaims', o.id, { id: o.id, ...o.base(), kind: 'return', isDerivedSaleVoid: true,
     saleId: sale.id, sellerUid: o.actor, sellerName: o.member.displayName || o.actor, saleSellerUid: sale.sellerUid || '', saleSellerName: sale.sellerName || '', customerId: sale.customerId || '',
-    customerName: sale.customerName || '', routeId: 'administracion', originRouteId: sale.routeId || '', productId: snapshot.lines[0].productId,
+    customerName: sale.customerName || '', routeId: routeRefund ? sale.routeId : 'administracion', originRouteId: sale.routeId || '', productId: snapshot.lines[0].productId,
     productName: snapshot.lines[0].productNameSnapshot, unitType: snapshot.lines[0].unitType,
     quantity: 0, reason, revenueDelta: 0, cashIn: 0, cashOut: cashRefundAmount, qrIn: 0, qrOut: qrRefundAmount,
-    cashRefundStatus: 'executed', cashRefundedAt: cashRefundAmount > 0 ? o.now : '', cashRefundedBy: cashRefundAmount > 0 ? o.actor : '',
-    cashRefundedByName: cashRefundAmount > 0 ? o.member.displayName || o.actor : '', cashMovementResponsibleUid: o.actor,
-    cashMovementResponsibleName: o.member.displayName || o.actor, cashMovementRouteId: 'administracion',
+    cashRefundStatus: 'executed', cashRefundedAt: cashRefundAmount > 0 ? o.now : '', cashRefundedBy: routeRefund ? sale.sellerUid : cashRefundAmount > 0 ? o.actor : '',
+    cashRefundedByName: routeRefund ? sale.sellerName || sale.sellerUid : cashRefundAmount > 0 ? o.member.displayName || o.actor : '', cashMovementResponsibleUid: routeRefund ? sale.sellerUid : o.actor,
+    cashMovementResponsibleName: routeRefund ? sale.sellerName || sale.sellerUid : o.member.displayName || o.actor,
+    cashMovementRouteId: routeRefund ? sale.routeId : 'administracion',
+    ...(routeRefund ? { dispatchId: sale.dispatchId } : {}),
     method: cashRefundAmount > 0 && qrRefundAmount > 0 ? 'mixed' : qrRefundAmount > 0 ? 'qr' : 'cash',
     qrRefundReference: qrRefundAmount > 0 ? String(p.qrRefundReference).trim() : '',
     qrRefundConfirmed: qrRefundAmount > 0, qrRefundedBy: qrRefundAmount > 0 ? o.actor : '', qrRefundedAt: qrRefundAmount > 0 ? o.now : '',
@@ -3846,7 +3866,7 @@ async function closure(o, p) {
       .filter((x) => (isAdministrationRouteId(x.routeId) || !x.routeId) && !x.voided);
 
     const claims = (await o.query("distClaims", "dayKey", dayKey))
-      .filter((x) => isAdministrationRouteId(x.routeId) || x.isDerivedSaleVoid === true);
+      .filter((x) => isAdministrationRouteId(x.cashMovementRouteId || (x.isDerivedSaleVoid ? 'administracion' : x.routeId)));
 
     const sum = (list, key) => round(list.reduce((n, r) => n + (r[key] || 0), 0));
     const commercialSales = sales.filter((s) => s.saleKind !== "courtesy");
@@ -4483,7 +4503,7 @@ async function closure(o, p) {
     cashExpenses = round(expenses.filter((expense) => !expense.voided).reduce((total, expense) => total + (Number.isFinite(expense.cashPaidAmount) ? Math.max(0, expense.cashPaidAmount) : (expense.paymentMethod || "cash") === "cash" ? (expense.amount || 0) : 0), 0)),
     // A derived-sale void is executed by Administration. Legacy rows kept the
     // sale route, so do not debit that cash from the distributor's route box.
-    claimCash = settledClaimCash(claims.filter((claim) => !claim.isDerivedSaleVoid)),
+    claimCash = settledClaimCash(claims.filter((claim) => !claim.isDerivedSaleVoid || (claim.cashMovementRouteId === d.routeId && claim.dispatchId === d.id))),
     claimQr = settledClaimQr(claims.filter((claim) => !claim.isDerivedSaleVoid)),
     expectedCash = round(
       cashSales + voidedCashReceipts + cashCollections - cashExpenses + claimCash,

@@ -753,6 +753,9 @@ export function ReportsView({ session, data }: DistributionViewProps) {
                     {(() => {
                       const sellerClosures = closures.filter((c) => c.distributorUid === seller.sellerUid)
                       const hasClosures = sellerClosures.length > 0
+                      const voidedCash = hasClosures
+                        ? round2(sellerClosures.reduce((sum, c) => sum + (c.voidedCashReceipts ?? 0), 0))
+                        : seller.voidedCashReceipts
                       const closuresExpected = hasClosures
                         ? round2(sellerClosures.reduce((sum, c) => sum + (c.expectedCash ?? 0), 0))
                         : null
@@ -768,6 +771,12 @@ export function ReportsView({ session, data }: DistributionViewProps) {
 
                       return (
                         <div className="mt-2 space-y-2">
+                          {voidedCash > 0 && (
+                            <p className="rounded-xl bg-amber-50 p-2 text-xs font-semibold text-amber-950">
+                              El efectivo esperado incluye {formatBs(voidedCash)} de cobros de ventas anuladas.
+                              El reembolso se descuenta de la caja que lo registró. Verifica ambas cajas antes de atribuir un faltante.
+                            </p>
+                          )}
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
                             <div>
                               <span className="block text-[11px] font-extrabold uppercase text-slate-500">

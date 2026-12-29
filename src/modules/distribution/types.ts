@@ -424,6 +424,7 @@ export interface DistSale extends DistBaseDoc {
   effectiveSnapshot?: Pick<DistSale, 'lines' | 'total' | 'paymentKind' | 'cashAmount' | 'qrAmount' | 'creditAmount' | 'saleKind'>
   derivedVoid?: {
     correctionId?: string
+    cashAction?: 'not_collected' | 'route_refund' | 'admin_refund' | 'none'
     cashRefundAmount?: number
     cashReceiptSnapshot?: {
       cashAmount: number
