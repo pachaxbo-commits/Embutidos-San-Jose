@@ -183,6 +183,7 @@ export function SellView({ session, data }: DistributionViewProps) {
   const [correctionPhysicalQuantities, setCorrectionPhysicalQuantities] = useState<Record<string, string>>({})
   const [correctionPhysicalTouched, setCorrectionPhysicalTouched] = useState<Record<string, boolean>>({})
   const [correctionPrices, setCorrectionPrices] = useState<Record<string, string>>({})
+  const [confirmedRemoval, setConfirmedRemoval] = useState('')
   const [correctionReason, setCorrectionReason] = useState('')
   const [correctionSearch, setCorrectionSearch] = useState('')
   const [correctionAddedProductIds, setCorrectionAddedProductIds] = useState<string[]>([])
@@ -203,6 +204,8 @@ export function SellView({ session, data }: DistributionViewProps) {
   const [voidQrRefundReference, setVoidQrRefundReference] = useState('')
   const [auditInspectingSale, setAuditInspectingSale] = useState<DistSale | null>(null)
   const [nowMs] = useState(() => Date.now())
+  const needsCustody = (sale: DistSale | null) => [sale, sale?.effectiveSnapshot].some(snapshot =>
+    snapshot?.lines.some(line => line.allocations?.some(a => a.processingAllocation)))
   const voidSnapshot = voidTarget?.effectiveSnapshot ?? voidTarget
   const voidCashAmount = Number(voidSnapshot?.cashAmount ?? voidTarget?.cashAmount ?? 0)
   const voidQrAmount = Number(voidSnapshot?.qrAmount ?? voidTarget?.qrAmount ?? 0)
@@ -688,6 +691,11 @@ export function SellView({ session, data }: DistributionViewProps) {
     return { cash, qr, credit }
   }, [correctionPaymentKind, newCorrectionTotal, correctionCashAmount, correctionQrAmount, correctionCreditAmount])
 
+  const removedLines = Array.from(correctionOriginalByProduct.values()).filter(original =>
+    !correctionLines.some(line => line.product.id === original.productId))
+  const removalKey = needsCustody(correctionTarget) && removedLines.length
+    ? JSON.stringify([correctionTarget?.id, ...removedLines.map(line => line.productId)]) : ''
+
   const validateCorrection = () => {
     if (!correctionTarget) return false
     if (!correctionReason.trim()) {
@@ -695,7 +703,11 @@ export function SellView({ session, data }: DistributionViewProps) {
       return false
     }
     if (correctionLines.length === 0) {
-      setError('La venta debe conservar al menos un producto.')
+      setError('Para quitar todos los productos usa Anular en el historial de ventas.')
+      return false
+    }
+    if (removalKey && (confirmedRemoval !== removalKey || correctionReason.trim().length < 10)) {
+      setError('Confirma que los productos no se entregaron ni cobraron y escribe un motivo de al menos 10 caracteres.')
       return false
     }
     const invalidPrice = correctionLines.find((line) => !line.priceValid)
@@ -817,6 +829,8 @@ export function SellView({ session, data }: DistributionViewProps) {
     try {
       await correctSale({
         saleId: correctionTarget.id,
+        ...(removalKey ? { undeliveredRemoval: true, physicalCustodyConfirmed: confirmedRemoval === removalKey,
+          expectedRevision: correctionTarget.revision ?? 0 } : {}),
         reason: correctionReason.trim(),
         lines,
         paymentKind: correctionPaymentKind,
@@ -841,7 +855,7 @@ export function SellView({ session, data }: DistributionViewProps) {
       setError('La razón de la anulación es obligatoria.')
       return
     }
-    const derived = (voidSnapshot?.lines || voidTarget.lines || []).some(line => line.allocations?.some(allocation => allocation.processingAllocation))
+    const derived = needsCustody(voidTarget)
     if (derived && voidScenario !== 'recorded_in_error_never_delivered') {
       setError('La anulación directa es solo para una venta registrada por error y nunca entregada. Si fue entregada y luego volvió, registra el reclamo/devolución física.'); return
     }
@@ -1459,6 +1473,7 @@ export function SellView({ session, data }: DistributionViewProps) {
                   {availability.canCorrect && sale.saleKind !== 'courtesy' ? (
                     <SecondaryButton
                       onClick={() => {
+                        setConfirmedRemoval('')
                         setCorrectionTarget(sale)
                         setCorrectionReason('')
                         setCorrectionSearch('')
@@ -1552,7 +1567,7 @@ export function SellView({ session, data }: DistributionViewProps) {
             <SecondaryButton disabled={isSubmitting} onClick={() => { setVoidTarget(null); setVoidReason(''); setVoidScenario(''); setVoidCustodyConfirmed(false); setCashAction(''); setVoidQrRefundConfirmed(false); setVoidQrRefundReference(''); setError(null) }}>
               Volver
             </SecondaryButton>
-            <PrimaryButton disabled={isSubmitting || !voidReason.trim() || Boolean(voidTarget && (voidSnapshot?.lines || voidTarget.lines || []).some(line => line.allocations?.some(allocation => allocation.processingAllocation)) && (session.role !== 'admin' || voidScenario !== 'recorded_in_error_never_delivered' || !voidCustodyConfirmed || voidReason.trim().length < 10 || (voidCashAmount > 0 && !cashAction) || (voidQrAmount > 0 && (!voidQrRefundConfirmed || voidQrRefundReference.trim().length < 8))))} onClick={() => void submitVoid()}>
+            <PrimaryButton disabled={isSubmitting || !voidReason.trim() || Boolean(voidTarget && needsCustody(voidTarget) && (session.role !== 'admin' || voidScenario !== 'recorded_in_error_never_delivered' || !voidCustodyConfirmed || voidReason.trim().length < 10 || (voidCashAmount > 0 && !cashAction) || (voidQrAmount > 0 && (!voidQrRefundConfirmed || voidQrRefundReference.trim().length < 8))))} onClick={() => void submitVoid()}>
               {isSubmitting ? 'Anulando...' : 'Confirmar anulación'}
             </PrimaryButton>
           </div>
@@ -1570,7 +1585,7 @@ export function SellView({ session, data }: DistributionViewProps) {
               </p>
               {voidCreditAmount > 0 && <p className="mt-2 text-xs font-bold">La deuda sin cobros quedará en cero. Si ya existe algún cobro, el servidor rechazará la anulación.</p>}
             </div>
-            {(voidSnapshot?.lines || voidTarget.lines || []).some(line => line.allocations?.some(allocation => allocation.processingAllocation)) && (
+            {needsCustody(voidTarget) && (
               <div className="grid gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
                 <b>Anulación de productos procesados: sólo si el producto sigue bajo custodia del negocio</b>
                 <Field label="Qué ocurrió con esta venta"><select className="min-h-11 w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm" value={voidScenario} onChange={event => { setVoidScenario(event.target.value as typeof voidScenario); setError(null) }}><option value="">Selecciona el caso</option><option value="recorded_in_error_never_delivered">Registrada por error; nunca fue entregada</option><option value="delivered_then_returned">Fue entregada y luego devuelta físicamente</option></select></Field>
@@ -1722,7 +1737,7 @@ export function SellView({ session, data }: DistributionViewProps) {
                           onClick={() => setProductPendingRemoval(product)}
                           className="mt-1 inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-0.5 text-[10px] font-bold text-rose-600 hover:bg-rose-100 hover:text-rose-700 transition"
                         >
-                          <Trash2 size={12} /> Eliminar producto
+                          <Trash2 size={12} /> {needsCustody(correctionTarget) && originalQty > 0 ? 'Anular por error' : 'Eliminar producto'}
                         </button>
                       ) : originalQty > 0 ? (
                         <div className="mt-1 flex flex-col items-end gap-1">
@@ -1935,16 +1950,27 @@ export function SellView({ session, data }: DistributionViewProps) {
           </div>
 
           <div className="grid grid-cols-3 gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-center">
-            <div><p className="text-[9px] font-bold uppercase text-slate-500">Total anterior</p><p className="text-xs font-black">{formatBs(correctionTarget?.total || 0)}</p></div>
+            <div><p className="text-[9px] font-bold uppercase text-slate-500">Total anterior</p><p className="text-xs font-black">{formatBs(correctionTarget?.effectiveSnapshot?.total ?? correctionTarget?.total ?? 0)}</p></div>
             <div><p className="text-[9px] font-bold uppercase text-slate-500">Nuevo total</p><p className="text-xs font-black text-[var(--primary)]">{formatBs(newCorrectionTotal)}</p></div>
-            <div><p className="text-[9px] font-bold uppercase text-slate-500">Diferencia</p><p className="text-xs font-black">{formatBs(round2(newCorrectionTotal - (correctionTarget?.total || 0)))}</p></div>
+            <div><p className="text-[9px] font-bold uppercase text-slate-500">Diferencia</p><p className="text-xs font-black">{formatBs(round2(newCorrectionTotal - (correctionTarget?.effectiveSnapshot?.total ?? correctionTarget?.total ?? 0)))}</p></div>
           </div>
 
+          {removalKey && (
+            <div className="grid gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              <strong>Anulación parcial por error</strong>
+              {removedLines.map(line => <p key={line.productId}>{line.productNameSnapshot} · {formatQty(line.physicalQuantity ?? line.quantity, line.unitType)}</p>)}
+              <p>Solo para efectivo o crédito sin abonos. Conserva los demás productos, sus precios y la forma de pago. Si hubo entrega, usa Devolución.</p>
+              <label className="flex items-start gap-2 font-bold">
+                <input type="checkbox" checked={confirmedRemoval === removalKey} onChange={e => setConfirmedRemoval(e.target.checked ? removalKey : '')} />
+                Confirmo que estos productos nunca se entregaron ni cobraron y siguen en la ruta o almacén de origen.
+              </label>
+            </div>
+          )}
           <Field label="Motivo de la corrección" required hint="Explica detalladamente por qué se realiza esta modificación.">
             <TextArea
               value={correctionReason}
               onChange={(e) => setCorrectionReason(e.target.value)}
-              placeholder="Ej: Se corrigió la cantidad porque el cliente devolvió 2 paquetes en el momento de entrega."
+              placeholder="Ej. Producto registrado por error, sin entrega ni cobro."
             />
           </Field>
 
