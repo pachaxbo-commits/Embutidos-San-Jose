@@ -2217,6 +2217,50 @@ function saleContainsDerivedProcessingAllocation(sale) {
 function assertNoDerivedSaleMutation(sale, action) {
   check(!saleContainsDerivedProcessingAllocation(sale), `La venta de sachets derivados no admite ${action} por el flujo tradicional; requiere el procedimiento especializado y su auditoría.`);
 }
+async function restoreErrorLines(o, sale, snapshot, loc, p, movementType) {
+  for (const line of snapshot.lines) {
+    const assigned = line.allocations.reduce((sum, a) => sum + Number(a.quantity), 0);
+    check(line.allocations.every(a => a.quantity > 0) && roundAt(assigned, 3) === roundAt(line.physicalQuantity ?? line.quantity, 3),
+      'Las cantidades de los lotes no coinciden con la venta.');
+  }
+  const expectedPackages = snapshot.lines.flatMap(line => line.allocations.map(allocation => ({ productId: line.productId, allocation })))
+  check(expectedPackages.length > 0, 'La venta no contiene segmentos recuperables.');
+  for (const { productId, allocation } of expectedPackages) {
+    const part = allocation.processingAllocation;
+    if (!part) {
+      const entry = await o.loadStock(productId, loc);
+      const lot = entry.lots.find(row => row.id === allocation.lotId);
+      check(lot && !lot.processingBatchId && !lot.processingCommercialBlocked && !lot.processingByLocation,
+        'Falta la trazabilidad de un lote procesado. Revisa la venta antes de restituirla.');
+      continue;
+    }
+    check(part.saleId === sale.id && part.saleMovementId && part.quantity === allocation.quantity, 'Asignación de venta inválida.');
+    const movement = await o.read('distStockMovements', part.saleMovementId);
+    check(movement?.type === 'sale' && movement.productId === productId
+      && (movement.processingAllocations || []).some(saved => saved.saleId === sale.id && saved.segmentId === part.segmentId && saved.batchId === part.batchId
+        && saved.quantity === part.quantity && saved.physicalWeightG === part.physicalWeightG && saved.costCents === part.costCents),
+    'Un segmento no coincide con el movimiento original de la venta. No se modificó inventario.');
+  }
+  const returnedByProduct = new Map();
+  for (const line of snapshot.lines) {
+    const effectiveAllocations = await o.restore(line.productId, loc, line.allocations);
+    const current = returnedByProduct.get(line.productId) || { quantity: 0, allocations: [] };
+    current.quantity += line.allocations.reduce((sum, allocation) => sum + Number(allocation.quantity || 0), 0);
+    current.allocations.push(...effectiveAllocations);
+    returnedByProduct.set(line.productId, current);
+  }
+  for (const [productId, restored] of returnedByProduct) {
+    o.ledger(productId, restored.quantity, null, loc, movementType, {
+      saleId: sale.id, allocations: restored.allocations, costCents: restored.allocations.every(a => Number.isSafeInteger(a.processingAllocation?.costCents))
+        ? restored.allocations.reduce((sum, a) => sum + a.processingAllocation.costCents, 0) : null,
+      physicalCustodyConfirmed: true, physicalCustodyNote: String(p.physicalCustodyNote).trim(),
+      responsibleName: o.member.displayName || o.actor,
+      note: String(p.reason || '').trim(),
+    });
+  }
+  return returnedByProduct;
+}
+
 async function voidDerivedSale(o, p, sale) {
   const claims = await o.query('distClaims', 'saleId', sale.id);
   if (claims.length) {
@@ -2293,9 +2337,7 @@ async function voidDerivedSale(o, p, sale) {
   const snapshot = await o.withDocumentedOrigins(sale, sale.effectiveSnapshot || sale);
   check(Array.isArray(snapshot.lines) && snapshot.lines.length > 0
     && snapshot.lines.every(line => Array.isArray(line.allocations) && line.allocations.length > 0
-      && line.allocations.every(allocation => allocation.processingAllocation
-        && allocation.processingAllocation.saleId === sale.id
-        && allocation.processingAllocation.saleMovementId)),
+    ),
   'La venta no conserva segmentos derivados completos para restituir paquetes, gramos y costo sin inventar existencias.');
   const receipt = await o.read('distReceivables', sale.id);
   check(!receipt || Number(receipt.paidAmount || 0) === 0,
@@ -2303,33 +2345,7 @@ async function voidDerivedSale(o, p, sale) {
   const qrAmount = round(Number(saleSnapshot.qrAmount ?? sale.qrAmount) || 0);
   const creditAmount = round(Number(saleSnapshot.creditAmount ?? sale.creditAmount) || 0);
   const saleTotal = round(Number(saleSnapshot.total ?? sale.total) || 0);
-  const expectedPackages = snapshot.lines.flatMap(line => line.allocations.map(allocation => ({ productId: line.productId, allocation })))
-  check(expectedPackages.length > 0, 'La venta no contiene segmentos recuperables.');
-  for (const { productId, allocation } of expectedPackages) {
-    const part = allocation.processingAllocation;
-    const movement = await o.read('distStockMovements', part.saleMovementId);
-    check(movement?.type === 'sale' && movement.productId === productId
-      && (movement.processingAllocations || []).some(saved => saved.saleId === sale.id && saved.segmentId === part.segmentId && saved.batchId === part.batchId
-        && saved.quantity === part.quantity && saved.physicalWeightG === part.physicalWeightG && saved.costCents === part.costCents),
-    'Un segmento no coincide con el movimiento original de la venta. No se modificó inventario.');
-  }
-  const returnedByProduct = new Map();
-  for (const line of snapshot.lines) {
-    const effectiveAllocations = await o.restore(line.productId, loc, line.allocations);
-    const current = returnedByProduct.get(line.productId) || { quantity: 0, allocations: [] };
-    current.quantity += line.allocations.reduce((sum, allocation) => sum + Number(allocation.quantity || 0), 0);
-    current.allocations.push(...effectiveAllocations);
-    returnedByProduct.set(line.productId, current);
-  }
-  for (const [productId, restored] of returnedByProduct) {
-    o.ledger(productId, restored.quantity, null, loc, 'sale_void', {
-      saleId: sale.id, allocations: restored.allocations, costCents: restored.allocations.every(a => Number.isSafeInteger(a.processingAllocation.costCents))
-        ? restored.allocations.reduce((sum, a) => sum + a.processingAllocation.costCents, 0) : null,
-      physicalCustodyConfirmed: true, physicalCustodyNote: String(p.physicalCustodyNote).trim(),
-      responsibleName: o.member.displayName || o.actor,
-      note: String(p.reason || '').trim(),
-    });
-  }
+  const returnedByProduct = await restoreErrorLines(o, sale, snapshot, loc, p, 'sale_void');
   const reason = String(p.reason || '').trim();
   check(reason.length >= 3 && reason.length <= 500, 'La razón de la anulación debe tener entre 3 y 500 caracteres.');
   if (receipt) o.put('distReceivables', receipt.id, { ...receipt, originalAmount: 0, balance: 0, status: 'VOID', saleLines: [], voidedAt: o.now, voidedBy: o.actor, voidReason: reason });
@@ -2378,7 +2394,28 @@ async function editDerivedSaleEconomicsOnly(o, p, sale) {
   check((await o.query('distClaims', 'saleId', sale.id)).length === 0, 'La venta tiene cambios o devoluciones; requiere revisión especializada antes de corregirla.');
   const previous = await o.withDocumentedOrigins(sale, sale.effectiveSnapshot || sale);
   check(Array.isArray(previous.lines) && previous.lines.length > 0 && previous.lines.every(line => Array.isArray(line.allocations) && line.allocations.length > 0), 'La venta derivada no conserva asignaciones completas; no puede corregirse.');
-  check(Array.isArray(p.lines) && p.lines.length === previous.lines.length, 'La corrección económica debe conservar todos los productos vendidos.');
+  const removal = p.undeliveredRemoval === true;
+  const removed = [];
+  if (removal) {
+    check(p.expectedRevision === Number(sale.revision || 0) && Array.isArray(p.lines) && p.lines.length > 0 && p.lines.length < previous.lines.length,
+      'Revisa la versión de la venta. Para quitar todos los productos utiliza Anular.');
+    check(p.reason.trim().length >= 10 && p.reason.trim().length <= 500 && p.physicalCustodyConfirmed === true,
+      'Confirma que los productos eliminados nunca se entregaron ni cobraron y explica el error.');
+    check(new Set(previous.lines.map(l => l.productId)).size === previous.lines.length,
+      'Hay líneas repetidas. Se requiere revisión de Administración.');
+    check(previous.paymentKind === p.paymentKind && ['cash', 'credit'].includes(p.paymentKind) && !previous.qrAmount &&
+      !(previous.creditAmount && previous.cashAmount), 'Solo se puede retirar un producto sin cobro en ventas en efectivo o a crédito sin abonos.');
+    if (sale.sourceLocation === 'route') {
+      check(dispatch && dispatch.routeId === sale.routeId && dispatch.distributorUid === sale.sellerUid &&
+        (o.member.role === 'admin' || o.member.routeId === sale.routeId), 'La ruta no corresponde al despacho.');
+      const closures = await o.query('distClosures', 'dispatchId', sale.dispatchId);
+      check(!closures.some(c => c.warehouseClosedBy || c.status === 'closed'), 'La ruta ya fue recibida en almacén.');
+    } else {
+      check(o.member.role === 'admin' && sale.sourceLocation === 'centralWarehouse', 'Revisa el almacén de origen.');
+      const closures = await o.query('distClosures', 'dayKey', sale.dayKey);
+      check(!closures.some(c => (c.closureType === 'admin' || isAdministrationRouteId(c.routeId)) && c.status === 'closed'), 'Caja cerrada.');
+    }
+  } else check(Array.isArray(p.lines) && p.lines.length === previous.lines.length, 'Para eliminar un producto confirma que nunca se entregó ni se cobró.');
   const requested = new Map();
   for (const input of p.lines) {
     check(input?.productId && !requested.has(input.productId), 'No repitas productos en la corrección.');
@@ -2387,7 +2424,9 @@ async function editDerivedSaleEconomicsOnly(o, p, sale) {
   const lines = [];
   for (const previousLine of previous.lines) {
     const input = requested.get(previousLine.productId);
+    if (removal && !input) { removed.push(previousLine); continue; }
     check(input, 'La corrección económica no puede quitar ni agregar productos.');
+    if (removal) check(input.actualUnitPrice === previousLine.actualUnitPrice, 'Conserva el precio de los demás productos al anular una línea.');
     const product = await o.product(previousLine.productId);
     const precision = quantityPrecision(product);
     check(Number(input.quantity) === Number(previousLine.quantity), 'La corrección de sachets no puede cambiar paquetes ni cantidades físicas; registra una devolución física con el flujo especializado.');
@@ -2408,12 +2447,20 @@ async function editDerivedSaleEconomicsOnly(o, p, sale) {
   check(!creditAmount || sale.customerId, 'El crédito necesita un cliente.');
   const receivable = await o.read('distReceivables', sale.id);
   const alreadyPaid = round(Number(receivable?.paidAmount) || 0);
+  const stockDeltas = [];
+  if (removal) {
+    check(!alreadyPaid && !qrAmount && (p.paymentKind === 'cash' ? cashAmount === total : creditAmount === total),
+      'No cambies el medio de pago ni retires productos con abonos.');
+    const loc = sale.sourceLocation === 'route' ? location('route', sale.routeId) : 'central';
+    const restored = await restoreErrorLines(o, sale, { lines: removed }, loc, { ...p, physicalCustodyNote: p.reason }, 'sale_correction');
+    for (const [productId, row] of restored) stockDeltas.push({ productId, quantity: -row.quantity, allocations: row.allocations });
+  }
   check(creditAmount >= alreadyPaid, 'El crédito corregido no puede ser menor a lo ya cobrado.');
   if (creditAmount > 0) o.put('distReceivables', sale.id, { ...(receivable || { id: sale.id, ...o.base(), saleId: sale.id, sourceType: 'sale', customerId: sale.customerId, customerName: sale.customerName, customerCode: sale.customerCode, routeId: sale.routeId, distributorUid: sale.sellerUid, distributorName: sale.sellerName, paidAmount: 0 }), saleLines: lines, originalAmount: creditAmount, balance: round(creditAmount - alreadyPaid), status: creditAmount === alreadyPaid ? 'PAID' : alreadyPaid > 0 ? 'PARTIAL' : 'OPEN' });
   else if (receivable) o.put('distReceivables', sale.id, { ...receivable, originalAmount: 0, balance: 0, status: 'PAID', saleLines: lines });
   const revision = Number(sale.revision || 0) + 1;
   const corrected = { lines, total, paymentKind: p.paymentKind, cashAmount, qrAmount, creditAmount, saleKind: 'sale', originDocumentationIds: previous.originDocumentationIds || [] };
-  const correction = { id: o.id, ...o.base(), saleId: sale.id, sellerUid: sale.sellerUid, revision, reason: p.reason.trim(), original: previous, corrected, stockDeltas: [], moneyDelta: round(total - previous.total), creditDelta: round(creditAmount - previous.creditAmount), correctedByName: o.member.displayName || o.actor, physicalEffect: false };
+  const correction = { id: o.id, ...o.base(), saleId: sale.id, sellerUid: sale.sellerUid, revision, reason: p.reason.trim(), original: previous, corrected, stockDeltas, moneyDelta: round(total - previous.total), creditDelta: round(creditAmount - previous.creditAmount), correctedByName: o.member.displayName || o.actor, physicalEffect: removal, ...(removal ? { physicalCustodyConfirmed: true, undeliveredRemoval: true } : {}) };
   o.put('distSaleCorrections', o.id, correction);
   o.put('distSales', sale.id, { ...sale, effectiveSnapshot: corrected, latestCorrectionId: o.id, editedAt: o.now, editedBy: o.actor, editReason: p.reason.trim(), revision });
   return correction;

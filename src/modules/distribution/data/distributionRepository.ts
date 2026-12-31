@@ -994,7 +994,7 @@ export async function deleteQuote(quoteId: string) {
   return submitOperation<DistQuote>('quoteDelete', { quoteId }, newOperationId('quote-delete'))
 }
 
-export async function correctSale(input: { saleId: string; reason: string; lines: DistSaleLine[]; paymentKind: PaymentKind; cashAmount: number; qrAmount: number; creditAmount: number }): Promise<void> {
+export async function correctSale(input: { undeliveredRemoval?: boolean; expectedRevision?: number; physicalCustodyConfirmed?: boolean; saleId: string; reason: string; lines: DistSaleLine[]; paymentKind: PaymentKind; cashAmount: number; qrAmount: number; creditAmount: number }): Promise<void> {
   await submitOperation('editSale', input, newOperationId('sale-correction'))
 }
 

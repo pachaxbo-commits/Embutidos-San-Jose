@@ -161,6 +161,49 @@ try {
   const mixedNormalLot = `${prefix}-normal-lot`
   await root.collection('distLots').doc(mixedNormalLot).set({ id: mixedNormalLot, restaurantId: 'sanjose', productId: ids.normal, productName: 'QA normal', unitType: 'package', lotCode: `LOT-${mixedNormalLot}`, manufacturedOn: '2026-10-10', expiresOn: '2027-01-01', productionCost: 2, quantities: { central: 5 } })
   await root.collection('distBalances').doc(`central__${ids.normal}`).set({ id: `central__${ids.normal}`, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: ids.normal, unitType: 'package', quantity: 5 })
+  for (const keep of [null, ids.normal, ids.product]) {
+    const saleId = prefix + '-error-' + (keep || 'all')
+    const items = [ids.normal, ids.product].map(productId => ({ productId, quantity: 1, actualUnitPrice: 10 }))
+    await command(ids.admin, 'sale', salePayload({ role: 'admin', lines: items, cashAmount: 20 }), saleId)
+    const reason = 'Error de registro sin entrega ni cobro'
+    if (keep) {
+      const payload = { saleId, reason, lines: items.filter(l => l.productId === keep), paymentKind: 'cash', cashAmount: 10, qrAmount: 0, creditAmount: 0, expectedRevision: 0, undeliveredRemoval: true, physicalCustodyConfirmed: true }
+      await command(ids.admin, 'editSale', { ...payload, physicalCustodyConfirmed: false }, saleId + '-blocked', 'rejected')
+      await command(ids.admin, 'editSale', payload, saleId + '-remove')
+      await command(ids.admin, 'editSale', payload, saleId + '-duplicate', 'rejected')
+      const saved = await read('distSales', saleId)
+      assert.equal(saved.effectiveSnapshot.total, 10)
+      assert.equal(saved.effectiveSnapshot.lines[0].productId, keep)
+      assert.equal((await read('distLots', mixedNormalLot)).quantities.central, keep === ids.normal ? 4 : 5)
+    }
+    await command(ids.admin, 'voidSale', { saleId, reason, voidScenario: 'recorded_in_error_never_delivered', physicalCustodyConfirmed: true, custodyLocation: 'central', physicalCustodyNote: reason, cashAction: 'not_collected', confirmedCashAmount: keep ? 10 : 20, cashRefundAmount: 0 }, saleId + '-void')
+    assert.equal((await read('distLots', mixedNormalLot)).quantities.central, 5)
+  }
+  console.log('PASS anulación mixta total y parcial, custodia y reintentos')
+  {
+    const routeId = prefix + '-mixed-error', seller = routeId + '-seller', bulk = routeId + '-kg', pack = routeId + '-pack'
+    const dispatchId = routeId + '-dispatch', saleId = routeId + '-sale', loc = 'route__' + routeId
+    await root.collection('members').doc(seller).set({ role: 'distributor', active: true, routeId, displayName: 'QA Seller' })
+    await root.collection('distRoutes').doc(routeId).set({ id: routeId, restaurantId: 'sanjose', active: true, name: 'QA Ruta' })
+    await seedProduct(bulk, 'kg', 30, { referencePrice: 45 })
+    await seedProduct(pack, 'package', 30, { referencePrice: 51 })
+    await seedPackageLot({ productId: pack, lotId: pack, quantity: 5, weightG: 5000, costCents: 15000, batchId: pack + '-batch' })
+    await root.collection('distLots').doc(bulk).set({ id: bulk, restaurantId: 'sanjose', productId: bulk, productName: 'QA Viena', unitType: 'kg', lotCode: '301226', manufacturedOn: '2026-10-10', expiresOn: '2027-12-01', productionCost: 30, quantities: { central: 26.88 } })
+    await root.collection('distBalances').doc('central__' + bulk).set({ id: 'central__' + bulk, restaurantId: 'sanjose', locationKind: 'central', warehouseId: 'central', productId: bulk, unitType: 'kg', quantity: 26.88 })
+    await command(ids.admin, 'dispatch', { warehouseId: 'central', routeId, routeName: 'QA Ruta', distributorUid: seller, distributorName: 'QA Seller', lines: [bulk, pack].map(productId => {
+      const quantity = productId === bulk ? 26.88 : 5
+      return { productId, productName: productId, unitType: productId === bulk ? 'kg' : 'package', quantity, normalQuantity: quantity, dispatchMerma: 0, allocationsRequested: [{ lotId: productId, quantity }] }
+    }) }, dispatchId)
+    const items = [{ productId: bulk, quantity: 5, actualUnitPrice: 45 }, { productId: pack, quantity: 5, actualUnitPrice: 51 }]
+    await command(seller, 'sale', salePayload({ role: 'distributor', routeId, dispatchId, lines: items, cashAmount: 480 }), saleId)
+    const payload = { saleId, reason: 'Producto no entregado ni cobrado', lines: [items[1]], paymentKind: 'cash', cashAmount: 255, qrAmount: 0, creditAmount: 0, expectedRevision: 0, undeliveredRemoval: true, physicalCustodyConfirmed: true }
+    await command(ids.seller, 'editSale', payload, saleId + '-wrong-user', 'rejected')
+    await command(seller, 'editSale', payload, saleId + '-remove')
+    assert.equal((await read('distLots', bulk)).quantities[loc], 26.88)
+    assert.equal((await read('distBalances', loc + '__' + bulk)).quantity, 26.88)
+    assert.equal((await read('distSales', saleId)).effectiveSnapshot.total, 255)
+    console.log('PASS ruta mixta de 480 a 255, 5 kg al lote original')
+  }
   const mixedSaleId = `${prefix}-mixed-sale`
   await command(ids.admin, 'sale', salePayload({ role: 'admin', lines: [{ productId: ids.normal, quantity: 1, actualUnitPrice: 10 }, { productId: ids.product, quantity: 1, actualUnitPrice: 10 }], cashAmount: 20 }), mixedSaleId)
   const mixedSale = await read('distSales', mixedSaleId)
@@ -211,7 +254,7 @@ try {
   const edit = await command(ids.admin, 'editSale', { saleId: routeSale.operationId, reason: 'QA no implementado', lines: [] }, `${prefix}-edit-derived`, 'rejected')
   const voided = await command(ids.admin, 'voidSale', { saleId: routeSale.operationId, reason: 'QA no implementado', voidScenario: 'recorded_in_error_never_delivered' }, `${prefix}-void-derived`, 'rejected')
   const claim = await command(ids.admin, 'claim', { saleId: routeSale.operationId, productId: ids.product, quantity: 1, kind: 'return', reason: 'QA no implementado' }, `${prefix}-claim-derived`, 'rejected')
-  pass(edit.error.includes('conservar todos los productos') && voided.error.includes('custodia física') && claim.error.includes('Confirma que recibiste físicamente'), 'edición física permanece económica únicamente; anulación sin custodia y devolución sin recibo físico se rechazan')
+  pass(edit.error.includes('nunca se entregó') && voided.error.includes('custodia física') && claim.error.includes('Confirma que recibiste físicamente'), 'edición física sin confirmación; anulación sin custodia y devolución sin recibo físico se rechazan')
   const movementCountAfterBlockedActions = (await root.collection('distStockMovements').where('refId', '==', routeSale.operationId).get()).size
   pass((await read('distLots', centralLot)).quantities[routeLoc] === 0 && movementCountAfterBlockedActions === movementCountBeforeBlockedActions, 'rechazos de edición física/anulación/devolución no modifican stock ni agregan movimientos')
 
